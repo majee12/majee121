@@ -20,6 +20,8 @@ object Root {
 }
 
 fun q(s: String) = "'" + s.replace("'", "'\\''") + "'"
+private const val BIND_LIST = "/mnt/pass_through/0/emulated/0/Mounted /mnt/user/0/emulated/0/Mounted /mnt/runtime/default/emulated/0/Mounted /mnt/runtime/read/emulated/0/Mounted /mnt/runtime/write/emulated/0/Mounted"
+fun extractDir(name: String) = "/sdcard/Extracted/" + name.replace(Regex("[^A-Za-z0-9._-]"), "_")
 fun disp(p: String) = p.replace("/data/media/0", "/sdcard")
 
 /** Runs a script in the global mount namespace (PID 1) so file managers and other apps see the result. */
@@ -114,16 +116,21 @@ suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs:
     val base = file.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_") + tag
     val root = if (visible) "/data/media/0/Mounted" else "/mnt/imgmount"
     val mp = "$root/$base"
+    val binds = if (visible) "for BT in $BIND_LIST; do [ -d \"\${BT%/Mounted}\" ] && mkdir -p \"\$BT/$base\" 2>/dev/null && mount --bind ${q(mp)} \"\$BT/$base\" 2>/dev/null; done" else ":"
     val types = if (fs == "auto") "iso9660 udf ext4 vfat exfat ntfs3 hfsplus hfs apfs" else fs
     // '@' becomes '$' (shell variables) before any user values are inserted
     val script = """
         DEV=@(losetup -f) || { echo "No free loop device"; exit 1; }
         losetup {{RO}} {{OFF}} @DEV {{F}} || { echo "losetup failed (loop not supported?)"; exit 1; }
         mkdir -p {{MP}} && chmod 777 {{ROOT}} 2>/dev/null
+        CTX=",context=u:object_r:media_rw_data_file:s0"
         for T in {{TYPES}}; do
           case "@T" in vfat|exfat|hfsplus|hfs|iso9660|udf|ntfs3) X=",uid=1023,gid=1023";; *) X="";; esac
-          for E in "@X" ""; do
-            mount -t @T -o {{OPT}}@E @DEV {{MP}} 2>/dev/null && { echo "Mounted at {{SHOW}}"; exit 0; }
+          for E in "@CTX@X" "@CTX" "@X" ""; do
+            if mount -t @T -o {{OPT}}@E @DEV {{MP}} 2>/dev/null; then
+              {{BINDS}}
+              echo "Mounted at {{SHOW}}"; exit 0
+            fi
           done
         done
         losetup -d @DEV; rmdir {{MP}}
@@ -131,13 +138,15 @@ suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs:
     """.trimIndent().replace("@", "$")
         .replace("{{RO}}", if (ro) "-r" else "").replace("{{OFF}}", if (offset > 0) "-o $offset" else "")
         .replace("{{OPT}}", if (ro) "ro" else "rw").replace("{{F}}", q(file))
-        .replace("{{MP}}", q(mp)).replace("{{ROOT}}", q(root)).replace("{{TYPES}}", types).replace("{{SHOW}}", disp(mp))
+        .replace("{{MP}}", q(mp)).replace("{{ROOT}}", q(root)).replace("{{TYPES}}", types).replace("{{SHOW}}", disp(mp)).replace("{{BINDS}}", binds)
     val (c, o) = Root.run(ns(script))
     return (c == 0) to o.lines().lastOrNull().orEmpty()
 }
 
 suspend fun unmountImage(m: Mount): String {
-    val s = "umount ${q(m.mp)} || umount -l ${q(m.mp)}; losetup -d ${m.dev}; rmdir ${q(m.mp)}; echo done"
+    val nm = m.mp.substringAfterLast('/')
+    val s = "for BT in $BIND_LIST; do umount -l \"\$BT/$nm\" 2>/dev/null; done; " +
+        "umount ${q(m.mp)} || umount -l ${q(m.mp)}; losetup -d ${m.dev}; rmdir ${q(m.mp)}; echo done"
     val (_, o) = Root.run(ns(s))
     return if (o.endsWith("done")) "Unmounted ${disp(m.mp)}" else o
 }
@@ -154,7 +163,7 @@ suspend fun listMounts(): List<Mount> {
 
 /** Fallback for filesystems the kernel can't mount (HFS+/APFS): extract with bundled 7-Zip. */
 suspend fun extract7z(bin: String, file: String, name: String): String {
-    val out = "/sdcard/Extracted/" + name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+    val out = extractDir(name)
     val (_, o) = Root.run(
         "[ -x ${q(bin)} ] || { echo '7-Zip is not bundled in this build'; exit 1; }; mkdir -p ${q(out)}; " +
             "${q(bin)} x -y -o${q(out)} ${q(file)} 2>&1 | tail -n 2"
