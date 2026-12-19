@@ -1,27 +1,12 @@
 package com.example.imgmounter
 
-import android.os.Build
-import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class Mount(val dev: String, val mp: String, val fs: String, val file: String)
+data class Part(val label: String, val offset: Long, val size: Long, val fs: String)
 
-/** Runs a shell snippet as root via `su -c`. Returns exit code to combined output. */
 object Root {
     suspend fun run(cmd: String): Pair<Int, String> = withContext(Dispatchers.IO) {
         try {
@@ -35,48 +20,144 @@ object Root {
 }
 
 fun q(s: String) = "'" + s.replace("'", "'\\''") + "'"
+fun disp(p: String) = p.replace("/data/media/0", "/sdcard")
+
+/** Runs a script in the global mount namespace (PID 1) so file managers and other apps see the result. */
+fun ns(script: String) =
+    "if command -v nsenter >/dev/null 2>&1; then nsenter --mount=/proc/1/ns/mnt -- sh -c ${q(script)}; else sh -c ${q(script)}; fi"
 
 suspend fun listDir(dir: String): Pair<List<String>, String?> {
-    val (c, o) = Root.run("ls -1Ap ${q(dir)}")
+    val (c, o) = Root.run(ns("ls -1Ap ${q(dir)}"))
     return if (c == 0) (if (o.isEmpty()) emptyList<String>() else o.lines()) to null else emptyList<String>() to o
 }
 
-suspend fun mountImage(file: String, ro: Boolean, fs: String): Pair<Boolean, String> {
-    val base = file.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_")
-    val mp = "/mnt/imgmount/$base"
-    val types = if (fs == "auto") "auto iso9660 udf ext4 vfat exfat" else fs
-    // '@' is replaced by '$' below to keep shell variables readable
+// ---------- Partition tables (Apple Partition Map, GPT, MBR) ----------
+
+fun ByteArray.u(off: Int, n: Int, be: Boolean): Long {
+    var r = 0L
+    for (i in 0 until n) r = (r shl 8) or (this[if (be) off + i else off + n - 1 - i].toLong() and 0xFF)
+    return r
+}
+fun ByteArray.str(off: Int, n: Int) = String(this, off, n, Charsets.US_ASCII).trimEnd('\u0000', ' ')
+fun ByteArray.guid(o: Int): String {
+    fun h(i: Int) = "%02X".format(this[o + i])
+    return h(3) + h(2) + h(1) + h(0) + "-" + h(5) + h(4) + "-" + h(7) + h(6) + "-" + h(8) + h(9) + "-" + (10..15).joinToString("") { h(it) }
+}
+private val GPT = mapOf(
+    "48465300-0000-11AA-AA11-00306543ECAC" to "Apple HFS+", "7C3457EF-0000-11AA-AA11-00306543ECAC" to "Apple APFS",
+    "426F6F74-0000-11AA-AA11-00306543ECAC" to "Apple Boot", "C12A7328-F81F-11D2-BA4B-00A0C93EC93B" to "EFI System",
+    "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7" to "Basic data", "0FC63DAF-8483-4772-9E79-3D69D8477DE4" to "Linux"
+)
+
+suspend fun readBytes(file: String, byteOff: Long, count: Int): ByteArray {
+    val (c, o) = Root.run("dd if=${q(file)} bs=512 skip=${byteOff / 512} count=${(count + 511) / 512} 2>/dev/null | base64 | tr -d '\\n'")
+    return try { if (c == 0 && o.isNotEmpty()) Base64.decode(o, Base64.DEFAULT) else ByteArray(0) } catch (e: Exception) { ByteArray(0) }
+}
+
+suspend fun detectFs(file: String, off: Long): String {
+    val b = readBytes(file, off, 2048)
+    if (b.size < 1100) return "unknown"
+    return when {
+        b.str(1024, 2) == "H+" || b.str(1024, 2) == "HX" -> "hfsplus"
+        b.str(1024, 2) == "BD" -> "hfs"
+        b.str(32, 4) == "NXSB" -> "apfs"
+        b.u(1080, 2, false) == 0xEF53L -> "ext4"
+        b.str(3, 4) == "NTFS" -> "ntfs3"
+        b.str(3, 5) == "EXFAT" -> "exfat"
+        b.str(54, 3) == "FAT" || b.str(82, 5) == "FAT32" -> "vfat"
+        else -> "unknown"
+    }
+}
+
+suspend fun parsePartitions(file: String): List<Part> {
+    val b = readBytes(file, 0, 65536)
+    if (b.size < 1024) return emptyList()
+    val raw = ArrayList<Triple<String, Long, Long>>()
+    try {
+        if (b.str(0, 2) == "ER") { // Apple Partition Map
+            val bs = b.u(2, 2, true).toInt().coerceAtLeast(512)
+            val n = b.u(bs + 4, 4, true).toInt().coerceAtMost(60)
+            for (i in 0 until n) {
+                val o = bs * (1 + i)
+                if (o + 80 > b.size || b.str(o, 2) != "PM") break
+                val type = b.str(o + 48, 32)
+                if (type.startsWith("Apple_partition_map") || type == "Apple_Free" || type.startsWith("Apple_Driver")) continue
+                raw += Triple("${b.str(o + 16, 32)} · $type", b.u(o + 8, 4, true) * bs, b.u(o + 12, 4, true) * bs)
+            }
+        } else if (b.str(512, 8) == "EFI PART") { // GPT
+            val lba = b.u(512 + 72, 8, false).toInt()
+            val n = b.u(512 + 80, 4, false).toInt().coerceAtMost(128)
+            val sz = b.u(512 + 84, 4, false).toInt()
+            for (i in 0 until n) {
+                val o = lba * 512 + i * sz
+                if (o + 128 > b.size) break
+                if ((0 until 16).all { b[o + it].toInt() == 0 }) continue
+                val first = b.u(o + 32, 8, false); val last = b.u(o + 40, 8, false)
+                val name = String(b, o + 56, 72, Charsets.UTF_16LE).trimEnd('\u0000')
+                raw += Triple("${name.ifEmpty { "Partition ${i + 1}" }} · ${GPT[b.guid(o)] ?: "GPT"}", first * 512, (last - first + 1) * 512)
+            }
+        } else if (b.u(510, 2, false) == 0xAA55L) { // MBR
+            for (i in 0 until 4) {
+                val o = 446 + 16 * i
+                val t = b[o + 4].toInt() and 0xFF
+                if (t == 0 || t == 0xEE) continue
+                raw += Triple("Partition ${i + 1} · type 0x%02X".format(t), b.u(o + 8, 4, false) * 512, b.u(o + 12, 4, false) * 512)
+            }
+        }
+    } catch (e: Exception) { return emptyList() }
+    return raw.map { (l, off, size) -> Part(l, off, size, detectFs(file, off)) }
+}
+
+// ---------- Mounting ----------
+
+suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs: String, visible: Boolean): Pair<Boolean, String> {
+    val base = file.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_") + tag
+    val root = if (visible) "/data/media/0/Mounted" else "/mnt/imgmount"
+    val mp = "$root/$base"
+    val types = if (fs == "auto") "iso9660 udf ext4 vfat exfat ntfs3 hfsplus hfs apfs" else fs
+    // '@' becomes '$' (shell variables) before any user values are inserted
     val script = """
         DEV=@(losetup -f) || { echo "No free loop device"; exit 1; }
-        losetup {{RO}} @DEV {{F}} || { echo "losetup failed (loop not supported?)"; exit 1; }
-        mkdir -p {{MP}}
+        losetup {{RO}} {{OFF}} @DEV {{F}} || { echo "losetup failed (loop not supported?)"; exit 1; }
+        mkdir -p {{MP}} && chmod 777 {{ROOT}} 2>/dev/null
         for T in {{TYPES}}; do
-          if [ "@T" = auto ]; then A=""; else A="-t @T"; fi
-          mount @A -o {{OPT}} @DEV {{MP}} 2>/dev/null && { echo "Mounted at {{MP}}"; exit 0; }
+          case "@T" in vfat|exfat|hfsplus|hfs|iso9660|udf|ntfs3) X=",uid=1023,gid=1023";; *) X="";; esac
+          for E in "@X" ""; do
+            mount -t @T -o {{OPT}}@E @DEV {{MP}} 2>/dev/null && { echo "Mounted at {{SHOW}}"; exit 0; }
+          done
         done
         losetup -d @DEV; rmdir {{MP}}
-        echo "Mount failed: filesystem not supported by this kernel"; exit 1
-    """.trimIndent()
-        .replace("{{RO}}", if (ro) "-r" else "")
-        .replace("{{OPT}}", if (ro) "ro" else "rw")
-        .replace("{{F}}", q(file)).replace("{{MP}}", q(mp)).replace("{{TYPES}}", types)
-        .replace("@", "$")
-    val (c, o) = Root.run(script)
+        echo "Mount failed: this kernel has no driver for that filesystem. Try Extract."; exit 1
+    """.trimIndent().replace("@", "$")
+        .replace("{{RO}}", if (ro) "-r" else "").replace("{{OFF}}", if (offset > 0) "-o $offset" else "")
+        .replace("{{OPT}}", if (ro) "ro" else "rw").replace("{{F}}", q(file))
+        .replace("{{MP}}", q(mp)).replace("{{ROOT}}", q(root)).replace("{{TYPES}}", types).replace("{{SHOW}}", disp(mp))
+    val (c, o) = Root.run(ns(script))
     return (c == 0) to o.lines().lastOrNull().orEmpty()
 }
 
 suspend fun unmountImage(m: Mount): String {
-    val (_, o) = Root.run("umount ${q(m.mp)} || umount -l ${q(m.mp)}; losetup -d ${m.dev}; rmdir ${q(m.mp)}; echo done")
-    return if (o.endsWith("done")) "Unmounted ${m.mp}" else o
+    val s = "umount ${q(m.mp)} || umount -l ${q(m.mp)}; losetup -d ${m.dev}; rmdir ${q(m.mp)}; echo done"
+    val (_, o) = Root.run(ns(s))
+    return if (o.endsWith("done")) "Unmounted ${disp(m.mp)}" else o
 }
 
 suspend fun listMounts(): List<Mount> {
-    val script = "grep ' /mnt/imgmount/' /proc/mounts | while read d m f o r; do " +
-        "n=@{d##*/}; echo \"@d|@m|@f|@(cat /sys/block/@n/loop/backing_file 2>/dev/null)\"; done"
-    val (_, o) = Root.run(script.replace("@", "$"))
+    val s = ("grep -E ' (/data/media/0/Mounted|/mnt/imgmount)/' /proc/mounts | while read d m f o r; do " +
+        "n=@{d##*/}; echo \"@d|@m|@f|@(cat /sys/block/@n/loop/backing_file 2>/dev/null)\"; done").replace("@", "$")
+    val (_, o) = Root.run(ns(s))
     return o.lines().mapNotNull {
         val p = it.split("|")
         if (p.size >= 4) Mount(p[0], p[1], p[2], p[3]) else null
     }
 }
 
+/** Fallback for filesystems the kernel can't mount (HFS+/APFS): extract with bundled 7-Zip. */
+suspend fun extract7z(bin: String, file: String, name: String): String {
+    val out = "/sdcard/Extracted/" + name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+    val (_, o) = Root.run(
+        "[ -x ${q(bin)} ] || { echo '7-Zip is not bundled in this build'; exit 1; }; mkdir -p ${q(out)}; " +
+            "${q(bin)} x -y -o${q(out)} ${q(file)} 2>&1 | tail -n 2"
+    )
+    return "Extract to $out: " + o.lines().lastOrNull().orEmpty()
+}
