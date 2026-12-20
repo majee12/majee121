@@ -78,8 +78,10 @@ class UsbDisk private constructor(
     private val conn: UsbDeviceConnection, private val intf: UsbInterface,
     private val inEp: UsbEndpoint, private val outEp: UsbEndpoint
 ) {
-    var blockSize = 512; private set
-    var blocks = 0L; private set
+    var blockSize = 512
+        private set
+    var blocks = 0L
+        private set
     private var tag = 1
 
     companion object {
@@ -133,7 +135,7 @@ class UsbDisk private constructor(
             val cbw = ByteBuffer.allocate(31).order(ByteOrder.LITTLE_ENDIAN)
             val t = tag++
             cbw.putInt(0, 0x43425355); cbw.putInt(4, t); cbw.putInt(8, len)
-            cbw.put(12, if (dirIn) 0x80.toByte() else 0); cbw.put(13, 0); cbw.put(14, cdb.size.toByte())
+            cbw.put(12, if (dirIn) 0x80.toByte() else 0.toByte()); cbw.put(13, 0.toByte()); cbw.put(14, cdb.size.toByte())
             System.arraycopy(cdb, 0, cbw.array(), 15, cdb.size)
             bulkOut(cbw.array(), 0, 31)
             if (len > 0 && data != null) { if (dirIn) bulkIn(data, off, len) else bulkOut(data, off, len) }
