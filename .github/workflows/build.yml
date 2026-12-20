@@ -13,9 +13,9 @@ jobs:
           java-version: 17
       - name: Accept Android licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
-      - name: Bundle 7-Zip (optional, for HFS+/APFS extraction)
-        continue-on-error: true
+      - name: Bundle 7-Zip (optional, for APFS extraction)
         run: |
+          set +e
           fetch() {
             for U in "https://github.com/ip7z/7zip/releases/download/24.09/7z2409-linux-$1.tar.xz" "https://www.7-zip.org/a/7z2409-linux-$1.tar.xz"; do
               curl -fsSL --retry 3 -o "/tmp/7z-$1.tar.xz" "$U" && return 0
@@ -24,25 +24,32 @@ jobs:
           }
           for A in arm64:arm64-v8a x64:x86_64; do
             S=${A%%:*}; D=app/src/main/jniLibs/${A##*:}
-            ( set -e
-              mkdir -p "$D" "/tmp/7z-$S"
-              fetch "$S"
-              tar -xJf "/tmp/7z-$S.tar.xz" -C "/tmp/7z-$S"
-              ls -l "/tmp/7z-$S"
-              cp "/tmp/7z-$S/7zzs" "$D/lib7zz.so" || cp "/tmp/7z-$S/7zz" "$D/lib7zz.so"
-              chmod 755 "$D/lib7zz.so" ) || echo "::warning::7-Zip for $A could not be bundled"
+            mkdir -p "$D" "/tmp/7z-$S"
+            if fetch "$S" && tar -xJf "/tmp/7z-$S.tar.xz" -C "/tmp/7z-$S" && { cp "/tmp/7z-$S/7zzs" "$D/lib7zz.so" || cp "/tmp/7z-$S/7zz" "$D/lib7zz.so"; }; then
+              chmod 755 "$D/lib7zz.so"
+            else
+              echo "::warning::7-Zip for $A could not be bundled (APFS extraction will be unavailable)"
+            fi
           done
+          exit 0
       - name: Build mkapfs (optional, APFS formatting)
-        continue-on-error: true
         run: |
-          git clone --depth 1 https://github.com/linux-apfs/apfsprogs.git
+          set +e
+          if ! git clone --depth 1 https://github.com/linux-apfs/apfsprogs.git; then
+            echo "::warning::apfsprogs could not be downloaded (APFS formatting will be unavailable)"; exit 0
+          fi
           B=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin
+          build_mk() { make -C apfsprogs/mkapfs clean >/dev/null 2>&1; make -C apfsprogs/mkapfs CC="$1" >/tmp/mk.log 2>&1; }
           for T in aarch64:arm64-v8a x86_64:x86_64; do
-            D=app/src/main/jniLibs/${T##*:}; mkdir -p $D
-            make -C apfsprogs/mkapfs clean || true
-            make -C apfsprogs/mkapfs CC="$B/${T%%:*}-linux-android24-clang -static"
-            cp apfsprogs/mkapfs/mkapfs $D/libmkapfs.so
+            D=app/src/main/jniLibs/${T##*:}; mkdir -p "$D"
+            CC="$B/${T%%:*}-linux-android24-clang"
+            if build_mk "$CC -static" || build_mk "$CC"; then
+              cp apfsprogs/mkapfs/mkapfs "$D/libmkapfs.so"
+            else
+              echo "::warning::mkapfs could not be built for ${T%%:*} (APFS formatting will be unavailable)"; tail -n 5 /tmp/mk.log
+            fi
           done
+          exit 0
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
