@@ -21,7 +21,7 @@ object Root {
 
 fun q(s: String) = "'" + s.replace("'", "'\\''") + "'"
 private const val BIND_LIST = "/mnt/pass_through/0/emulated/0/Mounted /mnt/user/0/emulated/0/Mounted /mnt/runtime/default/emulated/0/Mounted /mnt/runtime/read/emulated/0/Mounted /mnt/runtime/write/emulated/0/Mounted"
-fun extractDir(name: String) = "/sdcard/Extracted/" + name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+fun extractDir(name: String, root: String = "/sdcard/Extracted") = root.trimEnd('/') + "/" + name.replace(Regex("[^A-Za-z0-9._-]"), "_")
 fun disp(p: String) = p.replace("/data/media/0", "/sdcard")
 
 /** Runs a script in the global mount namespace (PID 1) so file managers and other apps see the result. */
@@ -161,12 +161,33 @@ suspend fun listMounts(): List<Mount> {
     }
 }
 
-/** Fallback for filesystems the kernel can't mount (HFS+/APFS): extract with bundled 7-Zip. */
-suspend fun extract7z(bin: String, file: String, name: String): String {
-    val out = extractDir(name)
-    val (_, o) = Root.run(
-        "[ -x ${q(bin)} ] || { echo '7-Zip is not bundled in this build'; exit 1; }; mkdir -p ${q(out)}; " +
-            "${q(bin)} x -y -o${q(out)} ${q(file)} 2>&1 | tail -n 2"
-    )
-    return "Extract to $out: " + o.lines().lastOrNull().orEmpty()
+/** Fallback for filesystems the kernel can't mount (HFS+/APFS): extract with bundled 7-Zip (handles GPT/APM wrappers). */
+suspend fun extract7z(bin: String, file: String, name: String, root: String = "/sdcard/Extracted"): Pair<Boolean, String> {
+    val out = extractDir(name, root)
+    val script = """
+        B={{BIN}}; IMG={{IMG}}; OUT={{OUT}}
+        [ -e "@B" ] || { echo "7-Zip is not bundled in this build (its download step failed in GitHub)"; exit 1; }
+        X="@B"
+        "@X" i >/dev/null 2>&1 || { cp "@B" /data/local/tmp/7zz 2>/dev/null && chmod 755 /data/local/tmp/7zz && X=/data/local/tmp/7zz; }
+        "@X" i >/dev/null 2>&1 || { echo "7-Zip can't run on this device"; exit 1; }
+        mkdir -p "@OUT"
+        T=@("@X" l -slt "@IMG" 2>/dev/null | grep -m1 '^Type = ' | cut -d' ' -f3 | tr a-z A-Z)
+        case "@T" in
+          GPT|APM|MBR)
+            P="@OUT/.parts"; mkdir -p "@P"
+            "@X" x -y -o"@P" "@IMG" >/dev/null 2>&1
+            for f in "@P"/*; do
+              [ -f "@f" ] || continue
+              n=@{f##*/}; mkdir -p "@OUT/@{n%.*}"
+              "@X" x -y -o"@OUT/@{n%.*}" "@f" >/dev/null 2>&1
+            done
+            rm -rf "@P" ;;
+          *) "@X" x -y -o"@OUT" "@IMG" >/dev/null 2>&1 ;;
+        esac
+        N=@(find "@OUT" -type f | wc -l)
+        if [ "@N" -gt 0 ]; then echo "Extracted @N files to @OUT"; else echo "Nothing could be extracted (type: @T). It may be encrypted or unsupported."; exit 1; fi
+    """.trimIndent().replace("@", "$")
+        .replace("{{BIN}}", q(bin)).replace("{{IMG}}", q(file)).replace("{{OUT}}", q(out))
+    val (c, o) = Root.run("sh -c " + q(script))
+    return (c == 0) to o.lines().lastOrNull().orEmpty()
 }
