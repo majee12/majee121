@@ -16,11 +16,21 @@ jobs:
       - name: Bundle 7-Zip (optional, for HFS+/APFS extraction)
         continue-on-error: true
         run: |
+          fetch() {
+            for U in "https://github.com/ip7z/7zip/releases/download/24.09/7z2409-linux-$1.tar.xz" "https://www.7-zip.org/a/7z2409-linux-$1.tar.xz"; do
+              curl -fsSL --retry 3 -o "/tmp/7z-$1.tar.xz" "$U" && return 0
+            done
+            return 1
+          }
           for A in arm64:arm64-v8a x64:x86_64; do
             S=${A%%:*}; D=app/src/main/jniLibs/${A##*:}
-            mkdir -p $D
-            curl -fsSL https://www.7-zip.org/a/7z2409-linux-$S.tar.xz | tar -xJ -C $D 7zz
-            mv $D/7zz $D/lib7zz.so
+            ( set -e
+              mkdir -p "$D" "/tmp/7z-$S"
+              fetch "$S"
+              tar -xJf "/tmp/7z-$S.tar.xz" -C "/tmp/7z-$S"
+              ls -l "/tmp/7z-$S"
+              cp "/tmp/7z-$S/7zzs" "$D/lib7zz.so" || cp "/tmp/7z-$S/7zz" "$D/lib7zz.so"
+              chmod 755 "$D/lib7zz.so" ) || echo "::warning::7-Zip for $A could not be bundled"
           done
       - name: Build mkapfs (optional, APFS formatting)
         continue-on-error: true
