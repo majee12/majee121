@@ -135,6 +135,8 @@ fun App(resumeTick: Int = 0) {
     var diag by remember { mutableStateOf("") }
     var clip by remember { mutableStateOf<Clip?>(null) }
     var extractFor by remember { mutableStateOf<String?>(null) }
+    var hfs by remember { mutableStateOf<HfsVolume?>(null) }
+    var hfsCopy by remember { mutableStateOf<List<HEntry>?>(null) }
     val prefs = remember { ctx.getSharedPreferences("prefs", android.content.Context.MODE_PRIVATE) }
     var storageOk by remember { mutableStateOf(Storage.granted(ctx)) }
     var askStorage by remember { mutableStateOf(!Storage.granted(ctx) && !prefs.getBoolean("storage_asked", false)) }
@@ -153,7 +155,7 @@ fun App(resumeTick: Int = 0) {
         containerColor = cs.surface,
         topBar = {
             LargeTopAppBar(
-                title = { Text(listOf("IMG Mounter", "Mounted images", "Create image", "USB drive")[tab], fontWeight = FontWeight.SemiBold) },
+                title = { Text(listOf("IMG Mounter", "Mounted images", "Create image", "USB drive", "Flash drive")[tab], fontWeight = FontWeight.SemiBold) },
                 scrollBehavior = scroll,
                 colors = TopAppBarDefaults.largeTopAppBarColors(containerColor = cs.surface, scrolledContainerColor = cs.surfaceContainer)
             )
@@ -165,6 +167,7 @@ fun App(resumeTick: Int = 0) {
                 NavigationBarItem(tab == 1, { tab = 1; refresh() }, { Icon(Ic.Disc, null) }, label = { Text("Mounted (${mounts.size})") })
                 NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Ic.Add, null) }, label = { Text("Create") })
                 NavigationBarItem(tab == 3, { tab = 3; refresh() }, { Icon(Ic.Usb, null) }, label = { Text("USB") })
+                NavigationBarItem(tab == 4, { tab = 4 }, { Icon(Ic.Flash, null) }, label = { Text("Flash") })
             }
         }
     ) { pad ->
@@ -175,12 +178,16 @@ fun App(resumeTick: Int = 0) {
                 when (tab) {
                     0 -> Browse(path, clip, { clip = it }, { path = it }, { pick = it }, { b -> job(b) })
                     1 -> MountedList(mounts, onOpen = { path = disp(it); tab = 0 }) { m -> job { unmountImage(m) } }
-                    2 -> CreateScreen { file, bytes, fs, label, mnt, existing ->
+                    2 -> CreateScreen { file, bytes, fs, label, mnt, mode, src ->
                         job {
                             if (mounts.any { it.file == realPath(file) }) "Unmount that image first"
                             else {
                                 val tool = ctx.applicationInfo.nativeLibraryDir + "/libmkapfs.so"
-                                val r = if (existing) formatExisting(file, fs, label, tool) else createImage(file, bytes, fs, label, tool)
+                                val r = when (mode) {
+                                    1 -> formatExisting(file, fs, label, tool)
+                                    2 -> packFolder(src, file, label)
+                                    else -> createImage(file, bytes, fs, label, tool)
+                                }
                                 if (r.first && mnt && fs != "raw") {
                                     val mt = when (fs) { "fat32" -> "vfat"; "ntfs" -> "ntfs3"; else -> fs }
                                     r.second + ". " + mountImage(file, 0L, "", fs == "apfs", mt, true).second
@@ -188,6 +195,7 @@ fun App(resumeTick: Int = 0) {
                             }
                         }
                     }
+                    4 -> FlashScreen()
                     else -> UsbScreen(usbFile, { usbFile = it }, usb, diag,
                         onStart = { ro, cd, mode ->
                             job {
@@ -209,6 +217,13 @@ fun App(resumeTick: Int = 0) {
     pick?.let { f ->
         MountDialog(f, onDismiss = { pick = null }, onUsb = { pick = null; usbFile = f; tab = 3 },
             onExtract = { extractFor = f; pick = null },
+            onBrowse = { part ->
+                pick = null
+                job {
+                    val (v, msg) = openHfs(f, part?.offset ?: 0L)
+                    if (v != null) { hfs = v; "Opened ${v.label} (read-only)" } else msg
+                }
+            },
             onMount = { idx, part, ro, fs, vis ->
                 pick = null
                 job { mountImage(f, part?.offset ?: 0L, if (part != null) "_p${idx + 1}" else "", ro, fs, vis).second }
@@ -221,6 +236,14 @@ fun App(resumeTick: Int = 0) {
         { askStorage = false; prefs.edit().putBoolean("storage_asked", true).apply(); grantStorage() },
         dismissLabel = "Not now"
     ) { Text("IMG Mounter opens and creates disk images in your shared storage, and Android needs your permission for that. Root features keep working if you choose Not now. You can allow it later from the banner.") }
+
+    hfs?.let { v -> HfsBrowser(v, { hfs = null }) { hfsCopy = it } }
+    hfsCopy?.let { items ->
+        PathPicker("/sdcard", false, "Copy to…", { hfsCopy = null }) { dest ->
+            hfsCopy = null
+            job { val v = hfs; if (v == null) "Volume closed" else copyOut(v, items, dest) }
+        }
+    }
 
     extractFor?.let { f ->
         PathPicker("/sdcard", false, "Extract to…", { extractFor = null }) { dest ->
@@ -435,7 +458,7 @@ private fun PartRow(title: String, sub: String, selected: Boolean, onClick: () -
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MountDialog(
-    file: String, onDismiss: () -> Unit, onUsb: () -> Unit, onExtract: () -> Unit,
+    file: String, onDismiss: () -> Unit, onUsb: () -> Unit, onExtract: () -> Unit, onBrowse: (Part?) -> Unit,
     onMount: (Int, Part?, Boolean, String, Boolean) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
@@ -476,7 +499,8 @@ fun MountDialog(
                 }
                 if (eff in setOf("hfsplus", "hfs", "apfs"))
                     Text("HFS+/APFS need kernel support. If mounting fails, use Extract (read-only copy).", style = MaterialTheme.typography.bodySmall, color = cs.primary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton({ onBrowse(part) }) { Text("Browse (no mount)") }
                     OutlinedButton(onExtract) { Text("Extract") }
                     OutlinedButton(onUsb) { Text("Share over USB") }
                 }
@@ -495,6 +519,41 @@ fun MountDialog(
         confirmButton = { FilledTonalButton({ onMount(sel, part, ro, eff, vis) }) { Text("Mount") } },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } }
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HfsBrowser(vol: HfsVolume, onDismiss: () -> Unit, onCopy: (List<HEntry>) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    var stack by remember { mutableStateOf(listOf(2 to vol.label)) }
+    val cur = stack.last()
+    val list = remember(cur) { (vol.kids[cur.first] ?: emptyList()).sortedWith(compareBy({ !it.dir }, { it.name.lowercase() })) }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = cs.surfaceContainerHigh) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f)) {
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton({ if (stack.size > 1) stack = stack.dropLast(1) else onDismiss() }) { Icon(Ic.Up, "Up") }
+                Column(Modifier.weight(1f)) {
+                    Text("${vol.label} · opened without mounting (read-only)", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                    Text(stack.joinToString(" / ") { it.second }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                TextButton({ onCopy(list) }, enabled = list.isNotEmpty()) { Text("Copy all") }
+            }
+            HorizontalDivider(color = cs.outlineVariant)
+            LazyColumn(Modifier.weight(1f)) {
+                if (list.isEmpty()) item { Text("Empty folder", Modifier.padding(16.dp), color = cs.onSurfaceVariant) }
+                itemsIndexed(list) { _, e ->
+                    ListItem(
+                        headlineContent = { Text(e.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = { Text(if (e.dir) "Folder" else human(e.size)) },
+                        leadingContent = { Icon(if (e.dir) Ic.Folder else Ic.File, null, tint = if (e.dir) Hue.Blue else Hue.Slate) },
+                        trailingContent = { IconButton({ onCopy(listOf(e)) }) { Icon(Ic.Copy, "Copy out") } },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.clickable { if (e.dir) stack = stack + (e.id to e.name) }
+                    )
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -555,11 +614,12 @@ fun PathField(value: String, label: String, pickFile: Boolean, onChange: (String
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Boolean) -> Unit) {
+fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) -> Unit) {
     val cs = MaterialTheme.colorScheme
-    var existing by remember { mutableStateOf(false) }
+    var mode by remember { mutableIntStateOf(0) }          // 0 new, 1 format existing, 2 pack folder
     var folder by remember { mutableStateOf("/sdcard") }
     var existingFile by remember { mutableStateOf("") }
+    var source by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("new.img") }
     var size by remember { mutableStateOf("512") }
     var gb by remember { mutableStateOf(false) }
@@ -572,28 +632,39 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Boolean) -> U
         "raw" to "Blank", "ext4" to "ext4", "ext3" to "ext3", "ext2" to "ext2", "fat32" to "FAT32", "exfat" to "exFAT",
         "ntfs" to "NTFS", "f2fs" to "F2FS", "hfsplus" to "HFS+ (macOS)", "apfs" to "APFS (macOS)"
     )
+    val eff = if (mode == 2) "hfsplus" else fs
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(!existing, { existing = false }, { Text("New image") })
-            FilterChip(existing, { existing = true }, { Text("Format existing image") })
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(mode == 0, { mode = 0 }, { Text("New image") })
+            FilterChip(mode == 1, { mode = 1 }, { Text("Format existing") })
+            FilterChip(mode == 2, { mode = 2 }, { Text("From folder (HFS+)") })
         }
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Badge(Ic.Disc, Hue.Orange); Spacer(Modifier.width(14.dp))
-                    Text(if (existing) "Image to format" else "Image file", style = MaterialTheme.typography.titleMedium)
+                    Text(listOf("Image file", "Image to format", "Pack a folder")[mode], style = MaterialTheme.typography.titleMedium)
                 }
-                if (existing) {
-                    PathField(existingFile, "Image file", true) { existingFile = it }
-                    Text("Everything in the image will be erased.", style = MaterialTheme.typography.bodySmall, color = cs.error)
-                } else {
-                    PathField(folder, "Folder", false) { folder = it }
-                    OutlinedTextField(name, { name = it }, label = { Text("File name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(size, { size = it }, label = { Text("Size") }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                        FilterChip(!gb, { gb = false }, { Text("MB") })
-                        FilterChip(gb, { gb = true }, { Text("GB") })
+                when (mode) {
+                    1 -> {
+                        PathField(existingFile, "Image file", true) { existingFile = it }
+                        Text("Everything in the image will be erased.", style = MaterialTheme.typography.bodySmall, color = cs.error)
+                    }
+                    2 -> {
+                        PathField(source, "Folder to pack", false) { source = it }
+                        PathField(folder, "Save image in", false) { folder = it }
+                        OutlinedTextField(name, { name = it }, label = { Text("File name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Text("Size is chosen automatically from the folder's content.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                    else -> {
+                        PathField(folder, "Folder", false) { folder = it }
+                        OutlinedTextField(name, { name = it }, label = { Text("File name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(size, { size = it }, label = { Text("Size") }, singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                            FilterChip(!gb, { gb = false }, { Text("MB") })
+                            FilterChip(gb, { gb = true }, { Text("GB") })
+                        }
                     }
                 }
             }
@@ -601,21 +672,22 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Boolean) -> U
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Badge(Ic.Folder, Hue.Blue); Spacer(Modifier.width(14.dp)); Text("Format as", style = MaterialTheme.typography.titleMedium)
+                    Badge(Ic.Folder, Hue.Blue); Spacer(Modifier.width(14.dp)); Text(if (mode == 2) "Format" else "Format as", style = MaterialTheme.typography.titleMedium)
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (mode == 2) Text("HFS+ (macOS), written by the app's own engine. No kernel driver needed to create it.", style = MaterialTheme.typography.bodyMedium)
+                else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     types.forEach { (id, text) -> FilterChip(fs == id, { fs = id }, { Text(text) }) }
                 }
-                if (fs == "hfsplus") Text("Built-in formatter (experimental). Check the result with fsck.hfsplus or on a Mac before trusting it.", style = MaterialTheme.typography.bodySmall, color = cs.primary)
-                if (fs == "apfs") Text("Uses the optional mkapfs tool, which may not be in this build. Experimental.", style = MaterialTheme.typography.bodySmall, color = cs.primary)
-                if (fs != "raw") OutlinedTextField(label, { label = it }, label = { Text("Volume name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (eff == "hfsplus") Text("Built-in formatter (experimental). Check the result with fsck.hfsplus or on a Mac before trusting it.", style = MaterialTheme.typography.bodySmall, color = cs.primary)
+                if (eff == "apfs") Text("Uses the optional mkapfs tool, which may not be in this build. Experimental.", style = MaterialTheme.typography.bodySmall, color = cs.primary)
+                if (eff != "raw") OutlinedTextField(label, { label = it }, label = { Text("Volume name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         }
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Mount after finishing")
-                    Text("Needs kernel support for the filesystem", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    Text("Needs kernel support. Otherwise use Browse (no mount).", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 }
                 Switch(mount, { mount = it })
             }
@@ -623,25 +695,25 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Boolean) -> U
         err?.let { Text(it, color = cs.error) }
         Button(
             onClick = {
-                if (existing) {
-                    err = if (existingFile.isBlank()) "Choose an image first" else null
-                    if (err == null) confirm = true
-                } else {
-                    val v = size.toDoubleOrNull()
-                    val bytes = if (v == null) 0L else ((v * (if (gb) 1073741824.0 else 1048576.0)).toLong() / 32768) * 32768
-                    err = when {
-                        name.isBlank() -> "Enter a file name"
-                        bytes < 8L shl 20 -> "Minimum size is 8 MB"
-                        else -> null
+                when (mode) {
+                    1 -> { err = if (existingFile.isBlank()) "Choose an image first" else null; if (err == null) confirm = true }
+                    2 -> {
+                        err = when { source.isBlank() -> "Choose the folder to pack"; name.isBlank() -> "Enter a file name"; else -> null }
+                        if (err == null) onCreate(folder.trimEnd('/') + "/" + name.trim(), 0L, "hfsplus", label, mount, 2, source)
                     }
-                    if (err == null) onCreate(folder.trimEnd('/') + "/" + name.trim(), bytes, fs, label, mount, false)
+                    else -> {
+                        val v = size.toDoubleOrNull()
+                        val bytes = if (v == null) 0L else ((v * (if (gb) 1073741824.0 else 1048576.0)).toLong() / 32768) * 32768
+                        err = when { name.isBlank() -> "Enter a file name"; bytes < 8L shl 20 -> "Minimum size is 8 MB"; else -> null }
+                        if (err == null) onCreate(folder.trimEnd('/') + "/" + name.trim(), bytes, fs, label, mount, 0, "")
+                    }
                 }
             },
             modifier = Modifier.fillMaxWidth().height(56.dp)
-        ) { Text(if (existing) "Format image" else "Create image") }
+        ) { Text(listOf("Create image", "Format image", "Pack folder into image")[mode]) }
     }
     if (confirm) CleanDialog(Ic.Delete, cs.error, "Erase this image?", { confirm = false }, "Format", cs.error, {
-        confirm = false; onCreate(existingFile, 0L, fs, label, mount, true)
+        confirm = false; onCreate(existingFile, 0L, fs, label, mount, 1, "")
     }) { Text(existingFile.substringAfterLast('/') + " will be erased and formatted as " + (types.firstOrNull { it.first == fs }?.second ?: fs) + ".") }
 }
 

@@ -134,7 +134,7 @@ suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs:
           done
         done
         losetup -d @DEV; rmdir {{MP}}
-        echo "Mount failed: this kernel has no driver for that filesystem. Try Extract."; exit 1
+        echo "Mount failed: this kernel has no driver for that filesystem. Use Browse (no mount) or Extract."; exit 1
     """.trimIndent().replace("@", "$")
         .replace("{{RO}}", if (ro) "-r" else "").replace("{{OFF}}", if (offset > 0) "-o $offset" else "")
         .replace("{{OPT}}", if (ro) "ro" else "rw").replace("{{F}}", q(file))
