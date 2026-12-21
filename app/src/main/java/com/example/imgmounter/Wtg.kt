@@ -55,6 +55,7 @@ dism /Apply-Image /ImageFile:"%SRC%\install.esd" /Index:%IDX% /ApplyDir:%TL%:\ >
 if errorlevel 1 goto fail
 reg load HKLM\WTGSYS %TL%:\Windows\System32\config\SYSTEM >> "%LOG%" 2>&1
 reg add HKLM\WTGSYS\ControlSet001\Services\partmgr\Parameters /v SanPolicy /t REG_DWORD /d 4 /f >> "%LOG%" 2>&1
+reg add HKLM\WTGSYS\ControlSet001\Control /v PortableOperatingSystem /t REG_DWORD /d 1 /f >> "%LOG%" 2>&1
 reg unload HKLM\WTGSYS >> "%LOG%" 2>&1
 attrib -s -h -r "%BOOTV%\efi\microsoft\boot\bcd" >> "%LOG%" 2>&1
 del /f /q "%BOOTV%\efi\microsoft\boot\bcd" >> "%LOG%" 2>&1
@@ -99,6 +100,10 @@ fun buildWtgMedia(
         val src = root.kids.firstOrNull { it.name.equals("sources", true) }
         if (src == null || src.kids.none { it.name.lowercase() in listOf("install.swm", "install.wim", "install.esd") })
             throw IOException("No install.wim or install.esd found: this isn't a Windows installer.")
+        val image = File(dir, "sources").listFiles()?.firstOrNull { it.name.lowercase() in listOf("install.wim", "install.esd") }
+        val editions = image?.let { try { wimInfo(it) } catch (e: Exception) { null } }.orEmpty()
+        if (editions.isNotEmpty() && editions.none { it.index == index })
+            throw IOException("There is no edition $index. This installer has: " + editions.joinToString { "${it.index} = ${it.name}" })
         val virtual = sink.capacity == Long.MAX_VALUE
         if (virtual && windowsBytes < (16L shl 30)) throw IOException("Windows needs at least 16 GB: raise the partition size.")
         val now = System.currentTimeMillis() / 1000

@@ -1,6 +1,7 @@
 package com.example.imgmounter
 
 import android.util.Base64
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -30,7 +31,14 @@ fun ns(script: String) =
 
 suspend fun listDir(dir: String): Pair<List<String>, String?> {
     val (c, o) = Root.run(ns("ls -1Ap ${q(dir)}"))
-    return if (c == 0) (if (o.isEmpty()) emptyList<String>() else o.lines()) to null else emptyList<String>() to o
+    if (c == 0) return (if (o.isEmpty()) emptyList<String>() else o.lines()) to null
+    // No root (or root denied): plain file access works once "All files access" is granted, which keeps Flash root-free.
+    val plain = withContext(Dispatchers.IO) {
+        try {
+            File(dir).listFiles()?.map { if (it.isDirectory) it.name + "/" else it.name }?.sortedBy { it.lowercase() }
+        } catch (e: Exception) { null }
+    }
+    return if (plain != null) plain to null else emptyList<String>() to o
 }
 
 // ---------- Partition tables (Apple Partition Map, GPT, MBR) ----------

@@ -417,7 +417,7 @@ fun buildNtfs(root: FNode, vs: Long, label: String, partLba: Long, spcOverride: 
     sdHeader.p32(0, hash); sdHeader.p32(4, SID); sdHeader.p64(8, 0); sdHeader.p32(16, 96)
     val shKey = ByteArray(8); shKey.p32(0, hash); shKey.p32(4, SID)
     val siKey = ByteArray(4); siKey.p32(0, SID)
-    val sdhEntries = viewEntry(shKey, sdHeader + bytesOf(0x49, 0, 0x49, 0)) + endEntry()
+    val sdhEntries = viewEntry(shKey, sdHeader + bytesOf(0x49, 0, 0x49, 0)).also { it.p16(2, sdHeader.size) } + endEntry()
     val siiEntries = viewEntry(siKey, sdHeader) + endEntry()
 
     // ---- records
@@ -470,7 +470,7 @@ fun buildNtfs(root: FNode, vs: Long, label: String, partLba: Long, spcOverride: 
         recs[8] = r.finish()
     }
     run {
-        val r = sysRec(9, 1, 0x06)
+        val r = sysRec(9, 9, 0x06)          // in use + view index
         r.nonres(0x80, "\$SDS", mp(listOf(sdsC to sdsL)), sdsC - 1, sdsC * cb, sdsLen, sdsLen)
         r.resident(0x90, "\$SDH", indexRoot(0, 0x12, sdhEntries, false, cpb))
         r.resident(0x90, "\$SII", indexRoot(0, 0x10, siiEntries, false, cpb))
@@ -515,7 +515,7 @@ fun buildNtfs(root: FNode, vs: Long, label: String, partLba: Long, spcOverride: 
     bytesOf(0xEB, 0x52, 0x90).copyInto(bs)
     "NTFS    ".toByteArray(Charsets.US_ASCII).copyInto(bs, 3)
     bs.p16(11, 512); bs[13] = spc.toByte(); bs[21] = 0xF8.toByte(); bs.p16(24, 63); bs.p16(26, 255)
-    bs.p32(28, partLba); bs.p32(36, 0x80008000L); bs.p64(40, vs - 1)
+    bs.p32(28, partLba); bs.p32(36, 0x00800080L); bs.p64(40, vs - 1)
     bs.p64(48, mftL); bs.p64(56, mirL)
     bs[64] = (if (cb <= REC) REC / cb else 0xF6).toByte(); bs[68] = cpb.toByte()
     bs.p64(72, Random.nextLong())
