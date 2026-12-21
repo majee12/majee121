@@ -39,16 +39,20 @@ jobs:
             echo "::warning::7-Zip source download failed: ISO unpacking will only work through Extract (root)"; exit 0
           fi
           B=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin
+          # Android only has timespec_get() from API 29, but the app supports API 24: supply it for older levels.
+          printf '%s\n' '#include <time.h>' '#if __ANDROID_API__ < 29' \
+            'static inline int timespec_get(struct timespec *ts, int base) { return clock_gettime(CLOCK_REALTIME, ts) == 0 ? base : 0; }' \
+            '#endif' > /tmp/android_compat.h
           cd /tmp/7zsrc/CPP/7zip/Bundles/Alone2
           for T in aarch64:arm64-v8a x86_64:x86_64; do
             ABI=${T##*:}
-            if make -j4 -f makefile.gcc O=b/$ABI CC="$B/${T%%:*}-linux-android24-clang" \
-                 CXX="$B/${T%%:*}-linux-android24-clang++ -static-libstdc++" LIB2=-ldl CFLAGS_WARN_WALL=-w > /tmp/7z-$ABI.log 2>&1; then
+            if make -k -j4 -f makefile.gcc O=b/$ABI CC="$B/${T%%:*}-linux-android24-clang" \
+                 CXX="$B/${T%%:*}-linux-android24-clang++ -static-libstdc++ -include /tmp/android_compat.h" LIB2=-ldl CFLAGS_WARN_WALL=-w > /tmp/7z-$ABI.log 2>&1; then
               mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/$ABI"
               cp b/$ABI/7zz "$GITHUB_WORKSPACE/app/src/main/jniLibs/$ABI/lib7zz.so"
               echo "Android 7-Zip built for $ABI"
             else
-              echo "::warning::Android 7-Zip build failed for $ABI"; grep -m 15 -i -B2 error /tmp/7z-$ABI.log
+              echo "::warning::Android 7-Zip build failed for $ABI"; grep -m 30 -E "error:|undefined|Error " /tmp/7z-$ABI.log
             fi
           done
           exit 0
