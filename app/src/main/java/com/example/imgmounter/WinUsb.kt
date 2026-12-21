@@ -117,7 +117,7 @@ private fun lfnEntries(name: String, sn: ByteArray): List<ByteArray> {
     return out
 }
 
-private fun fatDate(mtimeSec: Long): Pair<Int, Int> {
+internal fun fatDate(mtimeSec: Long): Pair<Int, Int> {
     val c = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
     c.timeInMillis = maxOf(mtimeSec, 315532800L) * 1000
     val d = ((c.get(Calendar.YEAR) - 1980) shl 9) or ((c.get(Calendar.MONTH) + 1) shl 5) or c.get(Calendar.DAY_OF_MONTH)
@@ -196,7 +196,7 @@ class FatPlan(
 
 // ---------------------------------------------------------------- GPT
 
-private fun guidBytes(s: String): ByteArray {
+internal fun guidBytes(s: String): ByteArray {
     val h = s.replace("-", "")
     val b = ByteArray(16) { h.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     val o = ByteArray(16)
@@ -206,19 +206,26 @@ private fun guidBytes(s: String): ByteArray {
     return o
 }
 
-private fun crc32(b: ByteArray, len: Int = b.size): Long { val c = java.util.zip.CRC32(); c.update(b, 0, len); return c.value }
+internal fun crc32(b: ByteArray, len: Int = b.size): Long { val c = java.util.zip.CRC32(); c.update(b, 0, len); return c.value }
 
-/** Protective MBR + primary GPT (first 34 sectors) and the backup GPT (last 33 sectors) for one FAT32 partition. */
-private fun gptLayout(partLba: Long, partSectors: Long, diskSectors: Long, label: String): Pair<ByteArray, ByteArray> {
+class GptPart(val type: String, val lba: Long, val sectors: Long, val name: String)
+
+const val GPT_BASIC = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
+const val GPT_ESP = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+
+/** Protective MBR + primary GPT (first 34 sectors) and the backup GPT (last 33 sectors) for [parts]. */
+fun gptLayoutN(parts: List<GptPart>, diskSectors: Long): Pair<ByteArray, ByteArray> {
     val diskGuid = Random.nextBytes(16)
-    val partGuid = Random.nextBytes(16)
     val entries = ByteArray(128 * 128)
-    System.arraycopy(guidBytes("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"), 0, entries, 0, 16)
-    System.arraycopy(partGuid, 0, entries, 16, 16)
     val eb = ByteBuffer.wrap(entries).order(ByteOrder.LITTLE_ENDIAN)
-    eb.putLong(32, partLba); eb.putLong(40, partLba + partSectors - 1)
-    val nm = label.toByteArray(Charsets.UTF_16LE)
-    System.arraycopy(nm, 0, entries, 56, minOf(nm.size, 72))
+    for ((i, part) in parts.withIndex()) {
+        val o = i * 128
+        System.arraycopy(guidBytes(part.type), 0, entries, o, 16)
+        System.arraycopy(Random.nextBytes(16), 0, entries, o + 16, 16)
+        eb.putLong(o + 32, part.lba); eb.putLong(o + 40, part.lba + part.sectors - 1)
+        val nm = part.name.toByteArray(Charsets.UTF_16LE)
+        System.arraycopy(nm, 0, entries, o + 56, minOf(nm.size, 72))
+    }
     val arrCrc = crc32(entries)
     fun header(my: Long, alt: Long, entLba: Long): ByteArray {
         val h = ByteBuffer.allocate(512).order(ByteOrder.LITTLE_ENDIAN)
@@ -244,7 +251,10 @@ private fun gptLayout(partLba: Long, partSectors: Long, diskSectors: Long, label
     return prefix to tail
 }
 
-fun buildFat32(root: FNode, vs: Long, label: String, gpt: Boolean = false, diskSectors: Long = 0, spcOverride: Int = 0, partLba: Int = 2048): FatPlan {
+private fun gptLayout(partLba: Long, partSectors: Long, diskSectors: Long, label: String) =
+    gptLayoutN(listOf(GptPart(GPT_BASIC, partLba, partSectors, label)), diskSectors)
+
+fun buildFat32(root: FNode, vs: Long, label: String, gpt: Boolean = false, diskSectors: Long = 0, spcOverride: Int = 0, partLba: Int = 2048, embedded: Boolean = false): FatPlan {
     val p = volPlan(vs, spcOverride)
     val cb = p.spc * 512
     val dirs = ArrayList<Pair<FNode, FNode?>>()
@@ -306,9 +316,10 @@ fun buildFat32(root: FNode, vs: Long, label: String, gpt: Boolean = false, diskS
         items.add(FatItem(padded, null, n.nclus))
     }
     for (f in files) items.add(FatItem(null, f, f.nclus))
-    val prefix = ByteArray(partLba * 512)
+    val prefix = ByteArray(if (embedded) 0 else partLba * 512)
     var tail: ByteArray? = null
-    if (gpt) {
+    if (embedded) {
+    } else if (gpt) {
         val (head, t) = gptLayout(partLba.toLong(), vs, diskSectors, label)
         System.arraycopy(head, 0, prefix, 0, head.size); tail = t
     } else System.arraycopy(mbr.array(), 0, prefix, 0, 512)
@@ -445,13 +456,13 @@ fun wimInfo(f: File): List<WimImageInfo> {
 
 // ---------------------------------------------------------------- orchestration
 
-private fun scanTree(dir: File, closers: MutableList<RandomAccessFile>, top: Boolean): FNode {
+private fun scanTree(dir: File, closers: MutableList<RandomAccessFile>, top: Boolean, split: Boolean): FNode {
     val node = FNode(if (top) "" else dir.name, true, null, dir.lastModified() / 1000)
     val list = dir.listFiles()?.sortedBy { it.name.lowercase() } ?: throw IOException("Can't read " + dir.path)
     for (f in list) {
         if (f.name == "[BOOT]") continue
-        if (f.isDirectory) { node.kids.add(scanTree(f, closers, false)); continue }
-        if (f.length() >= (1L shl 32)) {
+        if (f.isDirectory) { node.kids.add(scanTree(f, closers, false, split)); continue }
+        if (split && f.length() >= (1L shl 32)) {
             if (!f.name.equals("install.wim", ignoreCase = true)) throw IOException(f.name + " is larger than 4 GiB and can't be stored on FAT32")
             val raf = RandomAccessFile(f, "r"); closers.add(raf)
             val w = Wim(raf)
@@ -465,19 +476,20 @@ private fun scanTree(dir: File, closers: MutableList<RandomAccessFile>, top: Boo
 
 private fun totalBytes(n: FNode): Long = n.size + n.kids.sumOf { totalBytes(it) }
 
-class BootOptions(val gpt: Boolean = true, val label: String = "BOOTABLE", val clusterBytes: Int = 0)
+class BootOptions(val gpt: Boolean = true, val label: String = "BOOTABLE", val clusterBytes: Int = 0, val exfat: Boolean = false)
 
 /** Writes a UEFI-bootable drive (MBR or GPT + FAT32) from extracted ISO contents in [dir]. Windows install.wim over 4 GiB is split. */
-fun buildWindowsMedia(dir: File, sink: Sink, extraBytes: Long, opts: BootOptions, cancel: () -> Boolean, progress: (Long, Long) -> Unit): String {
+fun buildWindowsMedia(dir: File, sink: Sink, extraBytes: Long, opts: BootOptions, esp: FNode?, cancel: () -> Boolean, progress: (Long, Long) -> Unit): String {
     val closers = ArrayList<RandomAccessFile>()
     try {
         if (sink.logicalSector != 512) throw IOException("This drive uses " + sink.logicalSector + "-byte sectors, which this mode doesn't support. Use Disk image mode.")
-        val root = scanTree(dir, closers, true)
+        val root = scanTree(dir, closers, true, !opts.exfat)
         val efi = root.kids.firstOrNull { it.name.equals("efi", ignoreCase = true) }?.kids?.firstOrNull { it.name.equals("boot", ignoreCase = true) }
         if (efi == null || efi.kids.none { val n = it.name.lowercase(); n.startsWith("boot") && n.endsWith(".efi") })
             throw IOException("No UEFI boot files (efi/boot/boot*.efi) found. This ISO is probably BIOS-only: use Disk image mode instead.")
         val total = totalBytes(root)
         val label = opts.label.uppercase().map { if (it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-') it else '_' }.joinToString("").take(11).ifEmpty { "BOOTABLE" }
+        if (opts.exfat) return buildExFatMedia(root, total, sink, extraBytes, opts, label, esp, cancel, progress)
         val spc = if (opts.clusterBytes > 0) opts.clusterBytes / 512 else 0
         var vs: Long
         val plan: FatPlan

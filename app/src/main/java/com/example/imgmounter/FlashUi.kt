@@ -30,6 +30,7 @@ fun FlashScreen() {
     val cs = MaterialTheme.colorScheme
     var win by remember { mutableStateOf(false) }
     var gpt by remember { mutableStateOf(true) }
+    var exfat by remember { mutableStateOf(false) }
     var cluster by remember { mutableIntStateOf(0) }
     var vlabel by remember { mutableStateOf("BOOTABLE") }
     var source by remember { mutableStateOf("") }
@@ -88,7 +89,7 @@ fun FlashScreen() {
                                 dir = st
                             }
                             phase = "Writing Windows installer"; frac = 0f
-                            buildWindowsMedia(dir, sink, extraBytes, BootOptions(gpt, vlabel, cluster), cancel) { d, t -> frac = if (t > 0) d.toFloat() / t else -1f }
+                            buildWindowsMedia(dir, sink, extraBytes, BootOptions(gpt, vlabel, cluster, exfat), if (exfat) loadEspTree(ctx.assets) else null, cancel) { d, t -> frac = if (t > 0) d.toFloat() / t else -1f }
                         } else {
                             phase = "Writing image"
                             flashBlocking(source, sink, cancel) { d, t -> frac = if (t > 0) d.toFloat() / t else -1f }
@@ -151,11 +152,11 @@ fun FlashScreen() {
                 Text("Legacy BIOS boot needs boot code that isn't included. For hybrid Linux ISOs that must boot on BIOS PCs, use Disk image mode.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 Text("File system", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(true, { }, { Text("FAT32") })
+                    FilterChip(!exfat, { exfat = false }, { Text("FAT32") })
+                    FilterChip(exfat, { exfat = true }, { Text("exFAT") })
                     FilterChip(false, { }, { Text("NTFS") }, enabled = false)
-                    FilterChip(false, { }, { Text("exFAT") }, enabled = false)
                 }
-                Text("NTFS and exFAT need a UEFI file system driver that can't be bundled. FAT32 is what UEFI firmware reads natively.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Text(if (exfat) "exFAT has no 4 GB file limit, so install.wim stays in one piece. UEFI can't read exFAT natively, so the drive gets a second 34 MB FAT32 loader partition with an exFAT driver (UEFI:NTFS style). Secure Boot must be off. NTFS isn't available yet." else "FAT32 is what UEFI firmware reads natively. Files over 4 GB (install.wim) are split automatically.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 Text("Cluster size", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(0 to "Default", 4096 to "4 KB", 8192 to "8 KB", 16384 to "16 KB", 32768 to "32 KB").forEach { (v, label) ->
