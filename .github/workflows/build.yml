@@ -16,7 +16,7 @@ jobs:
       - name: Bundle 7-Zip (optional, for APFS extraction)
         run: |
           set +e
-          fetch() 
+          fetch() {
             for U in "https://github.com/ip7z/7zip/releases/download/24.09/7z2409-linux-$1.tar.xz" "https://www.7-zip.org/a/7z2409-linux-$1.tar.xz"; do
               curl -fsSL --retry 3 -o "/tmp/7z-$1.tar.xz" "$U" && return 0
             done
