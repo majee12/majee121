@@ -476,14 +476,106 @@ private fun scanTree(dir: File, closers: MutableList<RandomAccessFile>, top: Boo
 
 private fun totalBytes(n: FNode): Long = n.size + n.kids.sumOf { totalBytes(it) }
 
-class BootOptions(val gpt: Boolean = true, val label: String = "BOOTABLE", val clusterBytes: Int = 0, val exfat: Boolean = false)
+class BootOptions(
+    val gpt: Boolean = true,
+    val label: String = "BOOTABLE",
+    val clusterBytes: Int = 0,
+    val exfat: Boolean = false,
+    val bypassWin11: Boolean = false,
+    val bypassNro: Boolean = false,
+    val editionIndex: Int = 0,          // 0 = prompt during Setup; >0 = auto-select WIM index
+    val driverDir: String = ""          // Optional folder of .inf/.sys/.cat drivers -> $WinPEDriver$
+)
 
-/** Writes a UEFI-bootable drive (MBR or GPT + FAT32) from extracted ISO contents in [dir]. Windows install.wim over 4 GiB is split. */
+internal fun buildUnattendXml(opts: BootOptions): ByteArray? {
+    if (!opts.bypassWin11 && !opts.bypassNro && opts.editionIndex <= 0) return null
+    val peCommands = ArrayList<String>()
+    if (opts.bypassWin11) {
+        peCommands += "reg add HKLM\\SYSTEM\\Setup\\LabConfig /v BypassTPMCheck /t REG_DWORD /d 1 /f"
+        peCommands += "reg add HKLM\\SYSTEM\\Setup\\LabConfig /v BypassSecureBootCheck /t REG_DWORD /d 1 /f"
+        peCommands += "reg add HKLM\\SYSTEM\\Setup\\LabConfig /v BypassRAMCheck /t REG_DWORD /d 1 /f"
+        peCommands += "reg add HKLM\\SYSTEM\\Setup\\LabConfig /v BypassCPUCheck /t REG_DWORD /d 1 /f"
+    }
+    val peXml = if (peCommands.isEmpty()) "" else """
+        <RunSynchronous>
+          ${peCommands.mapIndexed { i, cmd -> """
+          <RunSynchronousCommand wcm:action="add">
+            <Order>${i + 1}</Order>
+            <Path>$cmd</Path>
+          </RunSynchronousCommand>""" }.joinToString("")}
+        </RunSynchronous>
+    """.trimIndent()
+
+    val installFromXml = if (opts.editionIndex <= 0) "" else """
+        <ImageInstall>
+          <OSImage>
+            <InstallFrom>
+              <MetaData wcm:action="add">
+                <Key>/IMAGE/INDEX</Key>
+                <Value>${opts.editionIndex}</Value>
+              </MetaData>
+            </InstallFrom>
+          </OSImage>
+        </ImageInstall>
+    """.trimIndent()
+
+    val oobeXml = if (!opts.bypassNro) "" else """
+      <settings pass="oobeSystem">
+        <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://microsoft.com">
+          <OOBE>
+            <HideEULAPage>true</HideEULAPage>
+            <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+            <ProtectYourPC>3</ProtectYourPC>
+          </OOBE>
+          <FirstLogonCommands>
+            <SynchronousCommand wcm:action="add">
+              <Order>1</Order>
+              <CommandLine>reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE /v BypassNRO /t REG_DWORD /d 1 /f</CommandLine>
+            </SynchronousCommand>
+          </FirstLogonCommands>
+        </component>
+      </settings>
+    """.trimIndent()
+
+    val xml = """<?xml version="1.0" encoding="utf-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend">
+  <settings pass="windowsPE">
+    <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://microsoft.com">
+      $peXml
+      $installFromXml
+      <UserData>
+        <AcceptEula>true</AcceptEula>
+      </UserData>
+    </component>
+  </settings>
+  $oobeXml
+</unattend>
+""".trimIndent()
+    return xml.toByteArray(Charsets.UTF_8)
+}
+
+/** Writes a UEFI-bootable drive (MBR or GPT + FAT32/exFAT) from extracted ISO contents in [dir]. Windows install.wim over 4 GiB is split. */
 fun buildWindowsMedia(dir: File, sink: Sink, extraBytes: Long, opts: BootOptions, esp: FNode?, cancel: () -> Boolean, progress: (Long, Long) -> Unit): String {
     val closers = ArrayList<RandomAccessFile>()
     try {
         if (sink.logicalSector != 512) throw IOException("This drive uses " + sink.logicalSector + "-byte sectors, which this mode doesn't support. Use Disk image mode.")
         val root = scanTree(dir, closers, true, !opts.exfat)
+
+        buildUnattendXml(opts)?.let { xmlBytes ->
+            root.kids.removeAll { it.name.equals("autounattend.xml", ignoreCase = true) }
+            root.kids.add(FNode("autounattend.xml", false, MemContent(xmlBytes), System.currentTimeMillis() / 1000))
+        }
+        if (opts.driverDir.isNotBlank()) {
+            val dDir = File(opts.driverDir)
+            if (dDir.isDirectory) {
+                val drvNode = scanTree(dDir, closers, false, false)
+                val winPeNode = FNode("\$WinPEDriver\$", true, null, dDir.lastModified() / 1000)
+                winPeNode.kids.addAll(drvNode.kids)
+                root.kids.removeAll { it.name.equals("\$WinPEDriver\$", ignoreCase = true) }
+                root.kids.add(winPeNode)
+            }
+        }
+
         val efi = root.kids.firstOrNull { it.name.equals("efi", ignoreCase = true) }?.kids?.firstOrNull { it.name.equals("boot", ignoreCase = true) }
         if (efi == null || efi.kids.none { val n = it.name.lowercase(); n.startsWith("boot") && n.endsWith(".efi") })
             throw IOException("No UEFI boot files (efi/boot/boot*.efi) found. This ISO is probably BIOS-only: use Disk image mode instead.")
@@ -518,24 +610,54 @@ fun buildWindowsMedia(dir: File, sink: Sink, extraBytes: Long, opts: BootOptions
     }
 }
 
-/** Extracts an ISO with the bundled 7-Zip, reporting percent. */
-fun extractIso(bin: String, iso: File, out: File, cancel: () -> Boolean, progress: (Float) -> Unit) {
-    val pb = ProcessBuilder(bin, "x", "-y", "-bsp1", "-bso0", "-bse0", "-o" + out.absolutePath, iso.absolutePath).redirectErrorStream(true)
-    val p = try { pb.start() } catch (e: IOException) {
-        throw IOException("7-Zip isn't bundled in this build, so ISO files can't be opened. Extract the ISO to a folder and choose the folder instead.")
+/** Extracts an ISO using root + /data/local/tmp/7zz executable fallback to avoid Android 10+ SELinux blocks. */
+suspend fun extractIso(bin: String, iso: File, out: File, cancel: () -> Boolean, progress: (Float) -> Unit) {
+    val script = """
+        B={{BIN}}; ISO={{ISO}}; OUT={{OUT}}
+        [ -e "@B" ] || { echo "NO_BIN"; exit 1; }
+        X="@B"
+        "@X" i >/dev/null 2>&1 || { cp "@B" /data/local/tmp/7zz 2>/dev/null && chmod 755 /data/local/tmp/7zz && X=/data/local/tmp/7zz; }
+        "@X" i >/dev/null 2>&1 || { echo "NO_EXEC"; exit 1; }
+        mkdir -p "@OUT"
+        "@X" x -y -bsp1 -o"@OUT" "@ISO"
+    """.trimIndent().replace("@", "$")
+        .replace("{{BIN}}", q(bin))
+        .replace("{{ISO}}", q(iso.absolutePath))
+        .replace("{{OUT}}", q(out.absolutePath))
+
+    val p = try {
+        ProcessBuilder("su", "-c", "sh -c " + q(script)).redirectErrorStream(true).start()
+    } catch (e: IOException) {
+        throw IOException("Root (su) is required to unpack ISOs, or extract the ISO to a folder first.")
     }
+    val tail = ArrayDeque<String>()
     try {
         val r = p.inputStream.bufferedReader()
         val sb = StringBuilder()
         var c = r.read()
         while (c >= 0) {
-            if (cancel()) throw IOException("Cancelled")
+            if (cancel()) { p.destroyForcibly(); throw IOException("Cancelled") }
             if (c == '\r'.code || c == '\n'.code) {
-                Regex("(\\d{1,3})%").find(sb)?.let { progress(it.groupValues[1].toFloat() / 100f) }
+                val line = sb.toString().trim()
+                if (line.isNotEmpty()) {
+                    Regex("(\\d{1,3})%").find(line)?.let { progress(it.groupValues[1].toFloat() / 100f) }
+                    if (tail.size >= 5) tail.removeFirst()
+                    tail.addLast(line)
+                }
                 sb.setLength(0)
             } else sb.append(c.toChar())
             c = r.read()
         }
-        if (p.waitFor() != 0) throw IOException("7-Zip couldn't extract the ISO")
-    } finally { p.destroy() }
+        val code = p.waitFor()
+        if (code != 0) {
+            val err = tail.lastOrNull().orEmpty()
+            when (err) {
+                "NO_BIN" -> throw IOException("7-Zip isn't bundled in this APK. Extract the ISO to a folder and select the folder instead.")
+                "NO_EXEC" -> throw IOException("7-Zip could not execute on this device architecture.")
+                else -> throw IOException("ISO extraction failed: ${err.ifEmpty { "exit code $code" }}")
+            }
+        }
+    } finally {
+        p.destroy()
+    }
 }

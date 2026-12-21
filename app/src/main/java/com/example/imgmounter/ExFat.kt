@@ -237,20 +237,13 @@ class AtSink(private val inner: Sink, base: Long) : Sink {
     private val buf = ByteArray(1 shl 20)
     private var fill = 0
     private var pos = base
-    private fun flush() {
+     private fun flush() {
         if (fill == 0) return
-        val n = (fill + 511) / 512 * 512
+        val sec = inner.logicalSector
+        val n = (fill + sec - 1) / sec * sec
         java.util.Arrays.fill(buf, fill, n, 0)
         inner.writeAt(pos, if (n == buf.size) buf else buf.copyOf(n))
         pos += n; fill = 0
-    }
-    override fun write(b: ByteArray, off: Int, len: Int) {
-        var o = off; var left = len
-        while (left > 0) {
-            val n = minOf(left, buf.size - fill)
-            System.arraycopy(b, o, buf, fill, n)
-            fill += n; o += n; left -= n
-            if (fill == buf.size) flush()
         }
     }
     override fun zeros(n: Long) { val z = ByteArray(65536); var left = n; while (left > 0) { val k = minOf(left, z.size.toLong()).toInt(); write(z, 0, k); left -= k } }

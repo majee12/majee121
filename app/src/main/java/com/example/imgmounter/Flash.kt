@@ -111,11 +111,11 @@ class UsbDisk private constructor(
         clearHalt(inEp); clearHalt(outEp)
     }
 
-    private fun bulkOut(buf: ByteArray, off: Int, len: Int) {
+     private fun bulkIn(buf: ByteArray, off: Int, len: Int) {
         var p = 0
         while (p < len) {
-            val r = conn.bulkTransfer(outEp, buf, off + p, minOf(16384, len - p), 15000)
-            if (r < 0) throw IOException("USB write failed")
+            val r = conn.bulkTransfer(inEp, buf, off + p, minOf(16384, len - p), 15000)
+            if (r <= 0) throw IOException("USB read failed (short transfer: $p/$len bytes)")
             p += r
         }
     }
