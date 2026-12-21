@@ -144,8 +144,9 @@ fun App(resumeTick: Int = 0) {
     val legacyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { storageOk = Storage.granted(ctx) }
     fun grantStorage() = Storage.request(ctx) { legacyLauncher.launch(Storage.LEGACY) }
     fun refresh() = scope.launch { mounts = listMounts(); usb = usbStatus() }
-    fun job(block: suspend () -> String) = scope.launch {
-        busy = true; val msg = block(); busy = false
+    val prog = remember { Prog() }
+    fun job(block: suspend (Prog) -> String) = scope.launch {
+        prog.reset(); busy = true; val msg = block(prog); busy = false
         refresh(); snack.showSnackbar(msg)
     }
     LaunchedEffect(Unit) { refresh() }
@@ -172,20 +173,20 @@ fun App(resumeTick: Int = 0) {
         }
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (busy) ProgressCard(prog.label, prog.fraction)
             if (!storageOk && !askStorage) StorageBanner { grantStorage() }
             Box(Modifier.weight(1f)) {
                 when (tab) {
-                    0 -> Browse(path, clip, { clip = it }, { path = it }, { pick = it }, { b -> job(b) })
+                    0 -> Browse(path, clip, { clip = it }, { path = it }, { pick = it }, { b -> job { b() } })
                     1 -> MountedList(mounts, onOpen = { path = disp(it); tab = 0 }) { m -> job { unmountImage(m) } }
                     2 -> CreateScreen { file, bytes, fs, label, mnt, mode, src ->
-                        job {
+                        job { p ->
                             if (mounts.any { it.file == realPath(file) }) "Unmount that image first"
                             else {
                                 val tool = ctx.applicationInfo.nativeLibraryDir + "/libmkapfs.so"
                                 val r = when (mode) {
                                     1 -> formatExisting(file, fs, label, tool)
-                                    2 -> packFolder(src, file, label)
+                                    2 -> packFolder(src, file, label) { f -> p.label = "Packing folder"; p.fraction = f }
                                     else -> createImage(file, bytes, fs, label, tool)
                                 }
                                 if (r.first && mnt && fs != "raw") {
@@ -241,7 +242,7 @@ fun App(resumeTick: Int = 0) {
     hfsCopy?.let { items ->
         PathPicker("/sdcard", false, "Copy to…", { hfsCopy = null }) { dest ->
             hfsCopy = null
-            job { val v = hfs; if (v == null) "Volume closed" else copyOut(v, items, dest) }
+            job { p -> val v = hfs; if (v == null) "Volume closed" else copyOut(v, items, dest) { f -> p.label = "Copying files"; p.fraction = f } }
         }
     }
 
@@ -249,7 +250,8 @@ fun App(resumeTick: Int = 0) {
         PathPicker("/sdcard", false, "Extract to…", { extractFor = null }) { dest ->
             extractFor = null
             val nm = f.substringAfterLast('/')
-            job {
+            job { p ->
+                p.label = "Extracting files"
                 val r = extract7z(ctx.applicationInfo.nativeLibraryDir + "/lib7zz.so", f, nm, dest)
                 if (r.first) { path = extractDir(nm, dest); tab = 0 }
                 r.second

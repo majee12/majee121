@@ -219,6 +219,9 @@ class UsbDisk private constructor(
 
 interface Sink {
     val capacity: Long
+    val sparse: Boolean
+    val logicalSector: Int
+    fun writeAt(offset: Long, data: ByteArray)
     fun write(b: ByteArray, off: Int, len: Int)
     fun zeros(n: Long)
     fun finish()
@@ -227,6 +230,8 @@ interface Sink {
 
 class UsbSink(private val disk: UsbDisk) : Sink {
     override val capacity: Long = disk.blocks * disk.blockSize
+    override val sparse: Boolean = false
+    override val logicalSector: Int = disk.blockSize
     private val cap = (1 shl 20) / disk.blockSize * disk.blockSize
     private val buf = ByteArray(cap)
     private var fill = 0
@@ -256,19 +261,24 @@ class UsbSink(private val disk: UsbDisk) : Sink {
         var left = n
         while (left > 0) { val k = minOf(left, z.size.toLong()).toInt(); write(z, 0, k); left -= k }
     }
+    override fun writeAt(offset: Long, data: ByteArray) {
+        flush()
+        if (offset % disk.blockSize != 0L || data.size % disk.blockSize != 0) throw IOException("Unaligned write")
+        disk.write(offset / disk.blockSize, data, 0, data.size)
+    }
     override fun finish() { flush(); disk.sync() }
     override fun close() = disk.close()
 }
 
 class FileSink(private val path: String, private val extraBytes: Long) : Sink {
     override val capacity: Long = Long.MAX_VALUE
+    override val sparse: Boolean = true
+    override val logicalSector: Int = 512
     private val f = RandomAccessFile(path, "rw")
     override fun write(b: ByteArray, off: Int, len: Int) { f.write(b, off, len) }
     override fun zeros(n: Long) { f.seek(f.filePointer + n) }                     // sparse
-    override fun finish() {
-        val end = f.filePointer + extraBytes
-        f.setLength((end + 0xFFFFF) and 0xFFFFFL.inv())
-    }
+    override fun writeAt(offset: Long, data: ByteArray) { val p = f.filePointer; f.seek(offset); f.write(data); f.seek(p) }
+    override fun finish() { f.setLength(maxOf(f.length(), f.filePointer + extraBytes)) }
     override fun close() { try { f.close() } catch (e: Exception) { } }
 }
 
@@ -380,17 +390,17 @@ fun flashBlocking(source: String, sink: Sink, cancel: () -> Boolean, progress: (
     if (source.lowercase().endsWith(".dmg")) {
         val f = File(source)
         if (!f.canRead()) throw IOException("Can't read the file. Allow file access for the app and try again.")
-        RandomAccessFile(f, "r").use { raf ->
+        return RandomAccessFile(f, "r").use { raf ->
             val u = parseUdif(raf)
             val total = u.totalSectors * 512
             if (total > sink.capacity) throw IOException("The disk image (${human(total)}) is larger than the target (${human(sink.capacity)})")
             udifConvert(raf, u, sink, cancel) { progress(it, total) }
             sink.finish()
-            return "macOS disk image converted and written (${human(total)})"
+            "macOS disk image converted and written (${human(total)})"
         }
     }
     val (inp, size) = openSource(source)
-    inp.use { s ->
+    return inp.use { s ->
         if (size > sink.capacity) throw IOException("The image (${human(size)}) is larger than the target (${human(sink.capacity)})")
         val buf = ByteArray(1 shl 20)
         var done = 0L
@@ -402,6 +412,6 @@ fun flashBlocking(source: String, sink: Sink, cancel: () -> Boolean, progress: (
             progress(done, size)
         }
         sink.finish()
-        return "Written ${human(done)}"
+        "Written ${human(done)}"
     }
 }

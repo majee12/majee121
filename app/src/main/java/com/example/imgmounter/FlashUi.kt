@@ -28,7 +28,13 @@ fun FlashScreen() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
+    var win by remember { mutableStateOf(false) }
+    var gpt by remember { mutableStateOf(true) }
+    var cluster by remember { mutableIntStateOf(0) }
+    var vlabel by remember { mutableStateOf("BOOTABLE") }
     var source by remember { mutableStateOf("") }
+    var winIso by remember { mutableStateOf("") }
+    var winDir by remember { mutableStateOf("") }
     var toUsb by remember { mutableStateOf(true) }
     var drives by remember { mutableStateOf(listUsbDrives(ctx)) }
     var sel by remember { mutableIntStateOf(0) }
@@ -36,33 +42,61 @@ fun FlashScreen() {
     var name by remember { mutableStateOf("bootable.img") }
     var extra by remember { mutableStateOf("0") }
     var running by remember { mutableStateOf(false) }
-    var done by remember { mutableLongStateOf(0L) }
-    var total by remember { mutableLongStateOf(0L) }
+    var phase by remember { mutableStateOf("") }
+    var frac by remember { mutableFloatStateOf(-1f) }
     var status by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
+    var wimList by remember { mutableStateOf<List<WimImageInfo>>(emptyList()) }
+    val winSource = if (winIso.isNotBlank()) winIso else winDir
+    val activeSource = if (win) winSource else source
     val isDmg = source.lowercase().endsWith(".dmg")
+
+    LaunchedEffect(winDir) {
+        wimList = withContext(Dispatchers.IO) {
+            try {
+                val s = File(winDir, "sources")
+                val f = listOf("install.wim", "install.esd", "install.swm").map { File(s, it) }.firstOrNull { it.exists() }
+                if (winDir.isBlank() || f == null) emptyList() else wimInfo(f)
+            } catch (e: Exception) { emptyList() }
+        }
+    }
 
     fun start() {
         job = scope.launch {
-            running = true; done = 0L; total = 0L; status = ""
+            running = true; frac = -1f; phase = "Preparing"; status = ""
             status = try {
-                if (toUsb) {
-                    val drive = drives.getOrNull(sel) ?: throw IOException("No USB drive selected")
-                    if (!requestUsbPermission(ctx, drive.device)) throw IOException("USB permission was denied")
-                    withContext(Dispatchers.IO) {
-                        val sink = UsbSink(UsbDisk.open(ctx, drive))
-                        try { flashBlocking(source, sink, { !isActive }) { d, t -> done = d; total = t } } finally { sink.close() }
-                    }
-                } else {
-                    val path = folder.trimEnd('/') + "/" + name.trim()
-                    withContext(Dispatchers.IO) {
-                        if (File(path).exists()) throw IOException("A file with that name already exists")
-                        val sink = FileSink(path, (extra.toLongOrNull() ?: 0L) shl 20)
-                        try { flashBlocking(source, sink, { !isActive }) { d, t -> done = d; total = t } }
-                        catch (e: Exception) { sink.close(); File(path).delete(); throw e }
-                        finally { sink.close() }
-                    }
+                val extraBytes = (extra.toLongOrNull() ?: 0L) shl 20
+                val usbDrive = if (toUsb) (drives.getOrNull(sel) ?: throw IOException("No USB drive selected")) else null
+                if (usbDrive != null && !requestUsbPermission(ctx, usbDrive.device)) throw IOException("USB permission was denied")
+                val outPath = folder.trimEnd('/') + "/" + name.trim()
+                withContext(Dispatchers.IO) {
+                    if (usbDrive == null && File(outPath).exists()) throw IOException("A file with that name already exists")
+                    val sink: Sink = if (usbDrive != null) UsbSink(UsbDisk.open(ctx, usbDrive)) else FileSink(outPath, if (win) 0L else extraBytes)
+                    var staged: File? = null
+                    try {
+                        val cancel = { !isActive }
+                        if (win) {
+                            var dir = File(winSource)
+                            if (!dir.isDirectory) {
+                                val st = File(ctx.externalCacheDir ?: ctx.cacheDir, "winiso")
+                                st.deleteRecursively(); st.mkdirs(); staged = st
+                                val need = dir.length()
+                                if (st.usableSpace < need + (256L shl 20)) throw IOException("Not enough free space to unpack the ISO (" + human(need) + " needed)")
+                                phase = "Unpacking ISO"
+                                extractIso(ctx.applicationInfo.nativeLibraryDir + "/lib7zz.so", dir, st, cancel) { f -> frac = f }
+                                dir = st
+                            }
+                            phase = "Writing Windows installer"; frac = 0f
+                            buildWindowsMedia(dir, sink, extraBytes, BootOptions(gpt, vlabel, cluster), cancel) { d, t -> frac = if (t > 0) d.toFloat() / t else -1f }
+                        } else {
+                            phase = "Writing image"
+                            flashBlocking(source, sink, cancel) { d, t -> frac = if (t > 0) d.toFloat() / t else -1f }
+                        }
+                    } catch (e: Exception) {
+                        if (usbDrive == null) { sink.close(); File(outPath).delete() }
+                        throw e
+                    } finally { sink.close(); staged?.deleteRecursively() }
                 }
             } catch (e: CancellationException) { "Cancelled" }
             catch (e: Exception) { "Failed: " + (e.message ?: e.javaClass.simpleName) }
@@ -71,17 +105,64 @@ fun FlashScreen() {
     }
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(!win, { win = false }, { Text("Disk image") })
+            FilterChip(win, { win = true }, { Text("Bootable ISO (UEFI)") })
+        }
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Badge(Ic.Disc, Hue.Orange); Spacer(Modifier.width(14.dp)); Text("Image to write", style = MaterialTheme.typography.titleMedium)
+                    Badge(Ic.Disc, Hue.Orange); Spacer(Modifier.width(14.dp))
+                    Text(if (win) "ISO or setup files" else "Image to write", style = MaterialTheme.typography.titleMedium)
                 }
-                PathField(source, "ISO / IMG / DMG", true) { source = it }
-                Text(
-                    if (isDmg) "Apple disk image: converted to a raw disk and written. Zlib, raw and zero blocks are supported. Boots Intel Macs only, and only if the DMG itself is bootable (for example BaseSystem.dmg)."
-                    else "Raw images (.iso, .img, .bin) are copied as they are. .gz and .zip are unpacked on the fly. Hybrid ISOs boot on PCs.",
-                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
-                )
+                if (win) {
+                    PathField(winIso, "ISO file", true) { winIso = it; winDir = "" }
+                    PathField(winDir, "or extracted folder", false) { winDir = it; winIso = "" }
+                    Text(
+                        "Copies the ISO's files onto a FAT32 drive that boots in UEFI mode: Windows installers, most Linux live ISOs and many tools. A Windows install.wim over 4 GB is split into install.swm parts automatically, as Dism++ and Windows' own tools do on a PC.",
+                        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
+                    )
+                    if (wimList.isNotEmpty()) {
+                        Text("Windows editions in this installer", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                        wimList.forEach { Text(it.index.toString() + " · " + it.name + if (it.bytes > 0) "  (" + human(it.bytes) + ")" else "", style = MaterialTheme.typography.bodyMedium) }
+                    }
+                } else {
+                    PathField(source, "ISO / IMG / DMG", true) { source = it }
+                    Text(
+                        if (isDmg) "Apple disk image: converted to a raw disk and written. Zlib, raw and zero blocks are supported. Boots Intel Macs only, and only if the DMG itself is bootable (for example BaseSystem.dmg)."
+                        else "Raw images (.iso, .img, .bin) are copied as they are. .gz and .zip are unpacked on the fly. Hybrid ISOs boot on PCs. Official Windows ISOs aren't hybrid: use the Windows installer mode.",
+                        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        if (win) Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Badge(Ic.Folder, Hue.Green); Spacer(Modifier.width(14.dp)); Text("Drive properties", style = MaterialTheme.typography.titleMedium)
+                }
+                Text("Partition scheme", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(gpt, { gpt = true }, { Text("GPT") })
+                    FilterChip(!gpt, { gpt = false }, { Text("MBR") })
+                }
+                Text("Target system", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                Text("UEFI (non-CSM)", style = MaterialTheme.typography.bodyLarge)
+                Text("Legacy BIOS boot needs boot code that isn't included. For hybrid Linux ISOs that must boot on BIOS PCs, use Disk image mode.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Text("File system", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(true, { }, { Text("FAT32") })
+                    FilterChip(false, { }, { Text("NTFS") }, enabled = false)
+                    FilterChip(false, { }, { Text("exFAT") }, enabled = false)
+                }
+                Text("NTFS and exFAT need a UEFI file system driver that can't be bundled. FAT32 is what UEFI firmware reads natively.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Text("Cluster size", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "Default", 4096 to "4 KB", 8192 to "8 KB", 16384 to "16 KB", 32768 to "32 KB").forEach { (v, label) ->
+                        FilterChip(cluster == v, { cluster = v }, { Text(label) })
+                    }
+                }
+                OutlinedTextField(vlabel, { vlabel = it.take(11) }, label = { Text("Volume label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         }
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
@@ -111,30 +192,22 @@ fun FlashScreen() {
                 }
             }
         }
-        if (running || status.isNotEmpty()) Surface(color = cs.surfaceContainer, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (running) {
-                    if (total > 0) LinearProgressIndicator(progress = { (done.toFloat() / total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                    else LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text(human(done) + if (total > 0) " of " + human(total) else "", style = MaterialTheme.typography.bodyMedium)
-                    TextButton({ job?.cancel() }) { Text("Cancel") }
-                } else Text(status, style = MaterialTheme.typography.bodyMedium, color = if (status.startsWith("Failed")) cs.error else cs.onSurface)
-            }
-        }
+        if (running) ProgressCard(phase, frac, Modifier.padding(horizontal = 0.dp), onCancel = { job?.cancel() })
+        else if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium, color = if (status.startsWith("Failed")) cs.error else cs.onSurface, modifier = Modifier.padding(horizontal = 8.dp))
         Button(
             onClick = { if (toUsb) confirm = true else start() },
-            enabled = !running && source.isNotBlank() && (!toUsb || drives.isNotEmpty()) && (toUsb || name.isNotBlank()),
+            enabled = !running && activeSource.isNotBlank() && (!toUsb || drives.isNotEmpty()) && (toUsb || name.isNotBlank()),
             modifier = Modifier.fillMaxWidth().height(56.dp)
         ) { Text(if (toUsb) "Write to drive" else "Create virtual drive") }
         Text(
-            "Install macOS .app bundles can't be written directly. They need Apple's createinstallmedia tool, which only runs on a Mac. Use the BaseSystem.dmg or InstallESD.dmg found inside the app (Contents/SharedSupport) instead.",
+            "Windows To Go style live installs (applying a WIM to an NTFS drive) can't be made on a phone: they need Windows' NTFS and boot-configuration tools. Install macOS .app bundles need Apple's createinstallmedia, which only runs on a Mac. Use BaseSystem.dmg from inside the app instead.",
             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp)
         )
     }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false }, shape = RoundedCornerShape(32.dp), containerColor = cs.surfaceContainerHigh,
         icon = { Icon(Ic.Delete, null, tint = cs.error) }, title = { Text("Erase this drive?") },
-        text = { Text("Everything on " + (drives.getOrNull(sel)?.title ?: "the drive") + " will be erased and replaced with " + source.substringAfterLast('/') + ".") },
+        text = { Text("Everything on " + (drives.getOrNull(sel)?.title ?: "the drive") + " will be erased and replaced with " + activeSource.substringAfterLast('/') + ".") },
         confirmButton = { TextButton({ confirm = false; start() }) { Text("Erase and write", color = cs.error) } },
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } }
     )

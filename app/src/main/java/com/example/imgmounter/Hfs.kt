@@ -173,7 +173,21 @@ object HfsPlus {
 }
 
 /** Packs a folder into a brand-new HFS+ image using the built-in writer. */
-suspend fun packFolder(src: String, img: String, label: String): Pair<Boolean, String> {
+private suspend fun runBatches(lines: List<Pair<String, Long>>, onProgress: (Float) -> Unit) {
+    val total = maxOf(1L, lines.sumOf { it.second })
+    var done = 0L; var batchBytes = 0L; var n = 0
+    val sb = StringBuilder()
+    suspend fun flush() {
+        if (sb.isEmpty()) return
+        rootPipe("sh", sb.toString().toByteArray())
+        done += batchBytes; onProgress(done.toFloat() / total)
+        sb.setLength(0); batchBytes = 0; n = 0
+    }
+    for ((l, b) in lines) { sb.append(l).append('\n'); batchBytes += b; n++; if (n >= 100 || batchBytes >= (256L shl 20)) flush() }
+    flush()
+}
+
+suspend fun packFolder(src: String, img: String, label: String, onProgress: (Float) -> Unit = {}): Pair<Boolean, String> {
     val f = q(img)
     val (_, ex) = Root.run("[ -e $f ] && echo exists")
     if (ex == "exists") return false to "A file with that name already exists"
@@ -202,8 +216,7 @@ suspend fun packFolder(src: String, img: String, label: String): Pair<Boolean, S
     val r1 = rootPipe("dd of=$f bs=4096 conv=notrunc 2>/dev/null", image.head)
     val r2 = rootPipe("dd of=$f bs=512 seek=${(image.totalBytes - 1024) / 512} conv=notrunc 2>/dev/null", image.alt)
     if (r1.first != 0 || r2.first != 0) { Root.run("rm -f $f"); return false to "Writing the image failed" }
-    val script = image.copies.joinToString("\n") { (s, blk, _) -> "dd if=${q(s)} of=$f bs=4096 seek=$blk conv=notrunc 2>/dev/null" }
-    rootPipe("sh", script.toByteArray())
+    runBatches(image.copies.map { (s, blk, size) -> "dd if=${q(s)} of=$f bs=4096 seek=$blk conv=notrunc 2>/dev/null" to size }, onProgress)
     return true to "Packed $count files into ${disp(img)}" + if (skipped > 0) " ($skipped items skipped)" else ""
 }
 
@@ -259,8 +272,10 @@ suspend fun openHfs(file: String, base: Long): Pair<HfsVolume?, String> {
 }
 
 /** Copies items out of the image to [dest] by reading the data blocks directly (no mount). */
-suspend fun copyOut(v: HfsVolume, items: List<HEntry>, dest: String): String {
-    val sb = StringBuilder("mkdir -p ${q(dest)}\n")
+suspend fun copyOut(v: HfsVolume, items: List<HEntry>, dest: String, onProgress: (Float) -> Unit = {}): String {
+    val lines = ArrayList<Pair<String, Long>>()
+    lines.add("mkdir -p ${q(dest)}" to 0L)
+    var sb = StringBuilder()
     val img = q(v.file)
     var files = 0; var incomplete = 0
     fun dd(off: Long, len: Long, out: String) {
@@ -274,17 +289,18 @@ suspend fun copyOut(v: HfsVolume, items: List<HEntry>, dest: String): String {
     fun emit(e: HEntry, dir: String) {
         val path = dir + "/" + e.name.replace('/', '_')
         val p = q(path)
-        if (e.dir) { sb.append("mkdir -p $p\n"); v.kids[e.id]?.forEach { emit(it, path) } }
+        if (e.dir) { lines.add("mkdir -p $p" to 0L); v.kids[e.id]?.forEach { emit(it, path) } }
         else {
+            sb = StringBuilder()
             sb.append(": > $p\n")
             var left = e.size
             for ((s, c) in e.extents) { if (left <= 0) break; val len = minOf(c * v.bs, left); dd(v.base + s * v.bs, len, p); left -= len }
             if (left > 0) incomplete++
-            sb.append("truncate -s ${e.size} $p\n"); files++
+            sb.append("truncate -s ${e.size} $p"); files++
+            lines.add(sb.toString() to e.size)
         }
     }
     items.forEach { emit(it, dest.trimEnd('/')) }
-    val (c, _) = rootPipe("sh", sb.toString().toByteArray())
-    if (c != 0) return "Copy failed"
+    runBatches(lines, onProgress)
     return "Copied $files file${if (files == 1) "" else "s"} to ${disp(dest)}" + if (incomplete > 0) " ($incomplete incomplete: fragmented files)" else ""
 }
