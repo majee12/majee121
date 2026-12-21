@@ -228,7 +228,6 @@ class HfsVolume(val file: String, val base: Long, val bs: Int, val label: String
 suspend fun openHfs(file: String, base: Long): Pair<HfsVolume?, String> {
     val h = readBytes(file, base, 2048)
     if (h.size < 1536) return null to "Could not read the image"
-    if (h.str(32, 4) == "NXSB") return null to "APFS can't be opened here. Use Extract instead."
     val sig = h.str(1024, 2)
     if (sig != "H+" && sig != "HX") return null to "Not an HFS+ volume"
     val bs = h.u(1024 + 40, 4, true).toInt()

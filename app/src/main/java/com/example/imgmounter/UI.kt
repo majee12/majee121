@@ -183,15 +183,14 @@ fun App(resumeTick: Int = 0) {
                         job { p ->
                             if (mounts.any { it.file == realPath(file) }) "Unmount that image first"
                             else {
-                                val tool = ctx.applicationInfo.nativeLibraryDir + "/libmkapfs.so"
                                 val r = when (mode) {
-                                    1 -> formatExisting(file, fs, label, tool)
+                                    1 -> formatExisting(file, fs, label)
                                     2 -> packFolder(src, file, label) { f -> p.label = "Packing folder"; p.fraction = f }
-                                    else -> createImage(file, bytes, fs, label, tool)
+                                    else -> createImage(file, bytes, fs, label)
                                 }
                                 if (r.first && mnt && fs != "raw") {
                                     val mt = when (fs) { "fat32" -> "vfat"; "ntfs" -> "ntfs3"; else -> fs }
-                                    r.second + ". " + mountImage(file, 0L, "", fs == "apfs", mt, true).second
+                                    r.second + ". " + mountImage(file, 0L, "", false, mt, true).second
                                 } else r.second
                             }
                         }
@@ -495,12 +494,12 @@ fun MountDialog(
                 }
                 Text("Filesystem", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("auto", "iso9660", "udf", "ext4", "vfat", "exfat", "ntfs3", "hfsplus", "hfs", "apfs").forEach {
+                    listOf("auto", "iso9660", "udf", "ext4", "vfat", "exfat", "ntfs3", "hfsplus", "hfs").forEach {
                         FilterChip(fs == it, { fs = it }, { Text(it) })
                     }
                 }
-                if (eff in setOf("hfsplus", "hfs", "apfs"))
-                    Text("HFS+/APFS need kernel support. If mounting fails, use Extract (read-only copy).", style = MaterialTheme.typography.bodySmall, color = cs.primary)
+                if (eff in setOf("hfsplus", "hfs"))
+                    Text("HFS+ needs kernel support. If mounting fails, use Extract (read-only copy).", style = MaterialTheme.typography.bodySmall, color = cs.primary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton({ onBrowse(part) }) { Text("Browse (no mount)") }
                     OutlinedButton(onExtract) { Text("Extract") }
@@ -632,7 +631,7 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
     var confirm by remember { mutableStateOf(false) }
     val types = listOf(
         "raw" to "Blank", "ext4" to "ext4", "ext3" to "ext3", "ext2" to "ext2", "fat32" to "FAT32", "exfat" to "exFAT",
-        "ntfs" to "NTFS", "f2fs" to "F2FS", "hfsplus" to "HFS+ (macOS)", "apfs" to "APFS (macOS)"
+        "ntfs" to "NTFS", "f2fs" to "F2FS", "hfsplus" to "HFS+ (macOS)"
     )
     val eff = if (mode == 2) "hfsplus" else fs
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -681,7 +680,6 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
                     types.forEach { (id, text) -> FilterChip(fs == id, { fs = id }, { Text(text) }) }
                 }
                 if (eff == "hfsplus") Text("Built-in formatter (experimental). Check the result with fsck.hfsplus or on a Mac before trusting it.", style = MaterialTheme.typography.bodySmall, color = cs.primary)
-                if (eff == "apfs") Text("Uses the optional mkapfs tool, which may not be in this build. Experimental.", style = MaterialTheme.typography.bodySmall, color = cs.primary)
                 if (eff != "raw") OutlinedTextField(label, { label = it }, label = { Text("Volume name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         }

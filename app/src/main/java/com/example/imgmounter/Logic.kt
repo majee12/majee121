@@ -46,7 +46,7 @@ fun ByteArray.guid(o: Int): String {
     return h(3) + h(2) + h(1) + h(0) + "-" + h(5) + h(4) + "-" + h(7) + h(6) + "-" + h(8) + h(9) + "-" + (10..15).joinToString("") { h(it) }
 }
 private val GPT = mapOf(
-    "48465300-0000-11AA-AA11-00306543ECAC" to "Apple HFS+", "7C3457EF-0000-11AA-AA11-00306543ECAC" to "Apple APFS",
+    "48465300-0000-11AA-AA11-00306543ECAC" to "Apple HFS+", 
     "426F6F74-0000-11AA-AA11-00306543ECAC" to "Apple Boot", "C12A7328-F81F-11D2-BA4B-00A0C93EC93B" to "EFI System",
     "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7" to "Basic data", "0FC63DAF-8483-4772-9E79-3D69D8477DE4" to "Linux"
 )
@@ -62,7 +62,6 @@ suspend fun detectFs(file: String, off: Long): String {
     return when {
         b.str(1024, 2) == "H+" || b.str(1024, 2) == "HX" -> "hfsplus"
         b.str(1024, 2) == "BD" -> "hfs"
-        b.str(32, 4) == "NXSB" -> "apfs"
         b.u(1080, 2, false) == 0xEF53L -> "ext4"
         b.str(3, 4) == "NTFS" -> "ntfs3"
         b.str(3, 5) == "EXFAT" -> "exfat"
@@ -117,7 +116,7 @@ suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs:
     val root = if (visible) "/data/media/0/Mounted" else "/mnt/imgmount"
     val mp = "$root/$base"
     val binds = if (visible) "for BT in $BIND_LIST; do [ -d \"\${BT%/Mounted}\" ] && mkdir -p \"\$BT/$base\" 2>/dev/null && mount --bind ${q(mp)} \"\$BT/$base\" 2>/dev/null; done" else ":"
-    val types = if (fs == "auto") "iso9660 udf ext4 vfat exfat ntfs3 hfsplus hfs apfs" else fs
+    val types = if (fs == "auto") "iso9660 udf ext4 vfat exfat ntfs3 hfsplus hfs" else fs
     // '@' becomes '$' (shell variables) before any user values are inserted
     val script = """
         DEV=@(losetup -f) || { echo "No free loop device"; exit 1; }
@@ -161,7 +160,7 @@ suspend fun listMounts(): List<Mount> {
     }
 }
 
-/** Fallback for filesystems the kernel can't mount (HFS+/APFS): extract with bundled 7-Zip (handles GPT/APM wrappers). */
+/** Fallback for filesystems the kernel can't mount (HFS+): extract with bundled 7-Zip (handles GPT/APM wrappers). */
 suspend fun extract7z(bin: String, file: String, name: String, root: String = "/sdcard/Extracted"): Pair<Boolean, String> {
     val out = extractDir(name, root)
     val script = """

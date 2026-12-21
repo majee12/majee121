@@ -16,9 +16,9 @@ import kotlin.random.Random
 /** The loader partition: 34 MiB so that a FAT32 volume with 512-byte clusters still has >= 65525 clusters. */
 const val ESP_SECTORS = 69632L
 
-class ExFatPlan(private val head: ByteArray, private val items: List<FatItem>, private val clusterBytes: Int) {
+class ExFatPlan(private val head: ByteArray, private val items: List<FatItem>, private val clusterBytes: Int) : VolWriter {
     /** Writes the whole used part of the volume at the sink's current position. */
-    fun write(sink: Sink, cancel: () -> Boolean, progress: (Long) -> Unit) {
+    override fun write(sink: Sink, cancel: () -> Boolean, progress: (Long) -> Unit) {
         sink.write(head, 0, head.size)
         var done = 0L
         for (item in items) {
@@ -237,13 +237,20 @@ class AtSink(private val inner: Sink, base: Long) : Sink {
     private val buf = ByteArray(1 shl 20)
     private var fill = 0
     private var pos = base
-     private fun flush() {
+    private fun flush() {
         if (fill == 0) return
-        val sec = inner.logicalSector
-        val n = (fill + sec - 1) / sec * sec
+        val n = (fill + 511) / 512 * 512
         java.util.Arrays.fill(buf, fill, n, 0)
         inner.writeAt(pos, if (n == buf.size) buf else buf.copyOf(n))
         pos += n; fill = 0
+    }
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        var o = off; var left = len
+        while (left > 0) {
+            val n = minOf(left, buf.size - fill)
+            System.arraycopy(b, o, buf, fill, n)
+            fill += n; o += n; left -= n
+            if (fill == buf.size) flush()
         }
     }
     override fun zeros(n: Long) { val z = ByteArray(65536); var left = n; while (left > 0) { val k = minOf(left, z.size.toLong()).toInt(); write(z, 0, k); left -= k } }
@@ -252,16 +259,23 @@ class AtSink(private val inner: Sink, base: Long) : Sink {
     override fun close() { }
 }
 
-/** exFAT data partition first (Windows only mounts the first partition of a USB stick), loader partition after it. */
+private fun hasDriver(n: FNode, prefix: String): Boolean =
+    (!n.dir && n.name.lowercase().startsWith(prefix)) || n.kids.any { hasDriver(it, prefix) }
+
+private fun makeVol(fs: String, root: FNode, vs: Long, label: String, partLba: Long, spc: Int): VolWriter =
+    if (fs == "ntfs") buildNtfs(root, vs, label, partLba, spc) else buildExFat(root, vs, label, partLba, spc)
+
+/** exFAT or NTFS data partition first (Windows only mounts the first partition of a USB stick), loader partition after it. */
 fun buildExFatMedia(
     root: FNode, total: Long, sink: Sink, extraBytes: Long, opts: BootOptions, label: String, esp: FNode?,
     cancel: () -> Boolean, progress: (Long, Long) -> Unit
 ): String {
-    if (esp == null) throw IOException("The UEFI exFAT loader isn't bundled in this build (its download step failed in GitHub). Use FAT32 instead.")
+    val drv = if (opts.fs == "ntfs") "ntfs_" else "exfat_"
+    if (esp == null || !hasDriver(esp, drv)) throw IOException("The UEFI " + opts.fs.uppercase() + " driver isn't bundled in this build (its download step failed in GitHub). Use FAT32 instead.")
     val spc = if (opts.clusterBytes > 0) opts.clusterBytes / 512 else 0
     val part1 = 2048L
     val gptTail = if (opts.gpt) 34L else 0L
-    var plan: ExFatPlan? = null
+    var plan: VolWriter? = null
     var vs1: Long
     val espLba: Long
     val diskSectors: Long
@@ -270,12 +284,12 @@ fun buildExFatMedia(
         espLba = (diskSectors - gptTail - ESP_SECTORS) / 2048 * 2048
         vs1 = if (opts.gpt) espLba - part1 else minOf(espLba - part1, 0xFFFFFFFFL - part1)
         if (vs1 < 65536) throw IOException("The drive is too small")
-        plan = buildExFat(root, vs1, label, part1, spc)
+        plan = makeVol(opts.fs, root, vs1, label, part1, spc)
     } else {
         vs1 = (total + total / 50 + (96L shl 20) + extraBytes) / 512 / 2048 * 2048
         var last: IOException? = null
         for (i in 0 until 8) {
-            try { plan = buildExFat(root, vs1, label, part1, spc); break } catch (e: IOException) { last = e; vs1 = (vs1 + vs1 / 10) / 2048 * 2048 }
+            try { plan = makeVol(opts.fs, root, vs1, label, part1, spc); break } catch (e: IOException) { last = e; vs1 = (vs1 + vs1 / 10) / 2048 * 2048 }
         }
         if (plan == null) throw last ?: IOException("Could not size the virtual image")
         espLba = part1 + vs1
@@ -286,7 +300,7 @@ fun buildExFatMedia(
     val prefix = ByteArray((part1 * 512).toInt())
     var tail: ByteArray? = null
     if (opts.gpt) {
-        val (head, t) = gptLayoutN(listOf(GptPart(GPT_BASIC, part1, vs1, label), GptPart(GPT_ESP, espLba, ESP_SECTORS, "UEFI_EXFAT")), diskSectors)
+        val (head, t) = gptLayoutN(listOf(GptPart(GPT_BASIC, part1, vs1, label), GptPart(GPT_ESP, espLba, ESP_SECTORS, "UEFI_LOADER")), diskSectors)
         System.arraycopy(head, 0, prefix, 0, head.size); tail = t
     } else {
         val m = ByteBuffer.wrap(prefix).order(ByteOrder.LITTLE_ENDIAN)
@@ -305,11 +319,11 @@ fun buildExFatMedia(
     counting.write(prefix, 0, prefix.size)
     exPlan.write(counting, cancel) { d -> progress(d, total) }
 
-    val espPlan = buildFat32(esp, ESP_SECTORS, "UEFI_EXFAT", false, 0, 0, espLba.toInt(), true)
+    val espPlan = buildFat32(esp, ESP_SECTORS, "UEFI_LOADER", false, 0, 0, espLba.toInt(), true)
     val at = AtSink(sink, espLba * 512)
     espPlan.write(at, cancel) { }
     at.finish()
     if (tail != null) sink.writeAt((diskSectors - 33) * 512, tail)
     sink.finish()
-    return "Bootable drive written (" + human(total) + ", " + (if (opts.gpt) "GPT" else "MBR") + " + exFAT + UEFI loader)."
+    return "Bootable drive written (" + human(total) + ", " + (if (opts.gpt) "GPT" else "MBR") + " + " + opts.fs.uppercase() + " + UEFI loader)."
 }
