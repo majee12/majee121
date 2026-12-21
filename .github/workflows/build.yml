@@ -2,22 +2,26 @@ name: Build APK
 on:
   push:
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+
       - name: Accept Android licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
-      - name: Bundle 7-Zip (optional, for APFS extraction)
+
+      - name: Bundle 7-Zip (static 7zzs for ISO/APFS extraction)
         run: |
           set +e
           fetch() {
-            for U in "https://github.com/ip7z/7zip/releases/download/24.09/7z2409-linux-$1.tar.xz" "https://www.7-zip.org/a/7z2409-linux-$1.tar.xz"; do
+            for U in "https://github.com" "https://7-zip.org"; do
               curl -fsSL --retry 3 -o "/tmp/7z-$1.tar.xz" "$U" && return 0
             done
             return 1
@@ -25,22 +29,31 @@ jobs:
           for A in arm64:arm64-v8a x64:x86_64; do
             S=${A%%:*}; D=app/src/main/jniLibs/${A##*:}
             mkdir -p "$D" "/tmp/7z-$S"
-            if fetch "$S" && tar -xJf "/tmp/7z-$S.tar.xz" -C "/tmp/7z-$S" && { cp "/tmp/7z-$S/7zzs" "$D/lib7zz.so" || cp "/tmp/7z-$S/7zz" "$D/lib7zz.so"; }; then
+            if fetch "$S" && tar -xJf "/tmp/7z-$S.tar.xz" -C "/tmp/7z-$S" && [ -f "/tmp/7z-$S/7zzs" ]; then
+              cp "/tmp/7z-$S/7zzs" "$D/lib7zz.so"
               chmod 755 "$D/lib7zz.so"
             else
-              echo "::warning::7-Zip for $A could not be bundled (APFS extraction will be unavailable)"
+              echo "::warning::Static 7-Zip (7zzs) for $A could not be bundled"
             fi
           done
           exit 0
-      - name: Bundle UEFI:NTFS loader + exFAT driver (optional, exFAT flash target)
+
+      - name: Bundle UEFI:NTFS loader + exFAT driver (for exFAT flash target)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set +e
           D=app/src/main/assets/uefi_ntfs; mkdir -p "$D" /tmp/uefi
           dl() { curl -fsSL --retry 3 -o "$2" "$1"; }
-          asset() { curl -fsSL --retry 3 "https://api.github.com/repos/$1/releases/latest" | grep -o '"browser_download_url": *"[^"]*"' | cut -d'"' -f4 | grep -E "$2" | head -n 1; }
-          if ! { dl "https://github.com/pbatard/rufus/raw/master/res/uefi/uefi-ntfs.img" /tmp/uefi/loader.img && /tmp/7z-x64/7zz x -y -o"$D" /tmp/uefi/loader.img >/dev/null; }; then
-            echo "::warning::UEFI:NTFS loader could not be bundled (exFAT flash target will be unavailable)"; rm -rf "$D"; exit 0
+          asset() {
+            curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" "https://github.com" \
+
+              | grep -o '"browser_download_url": *"[^"]*"' | cut -d'"' -f4 | grep -E "$2" | head -n 1
+          }
+          if ! { dl "https://github.com" /tmp/uefi/loader.img && /tmp/7z-x64/7zz x -y -o"$D" /tmp/uefi/loader.img >/dev/null; }; then
+            echo "::warning::UEFI:NTFS loader could not be bundled"; rm -rf "$D"; exit 0
           fi
+          rm -rf "$D/[BOOT]"
           R=$(find "$D" -maxdepth 2 -ipath '*/efi/rufus' -type d | head -n 1)
           if [ -z "$R" ]; then mkdir -p "$D/efi/rufus"; R="$D/efi/rufus"; fi
           N=0
@@ -48,30 +61,75 @@ jobs:
             U=$(asset pbatard/EfiFs "exfat_${A}\.efi$")
             [ -n "$U" ] && dl "$U" "$R/exfat_${A}.efi" && N=$((N+1))
           done
-          if [ "$N" -eq 0 ]; then echo "::warning::exFAT UEFI driver could not be downloaded (exFAT flash target will be unavailable)"; rm -rf "$D"; fi
+          if [ "$N" -eq 0 ]; then echo "::warning::exFAT UEFI driver could not be downloaded"; rm -rf "$D"; fi
           exit 0
-      - name: Build mkapfs (optional, APFS formatting)
+
+      - name: Build mkapfs (APFS formatting)
         run: |
           set +e
-          if ! git clone --depth 1 https://github.com/linux-apfs/apfsprogs.git; then
-            echo "::warning::apfsprogs could not be downloaded (APFS formatting will be unavailable)"; exit 0
+          if ! git clone --depth 1 https://github.com /tmp/apfsprogs; then
+            echo "::warning::apfsprogs could not be downloaded"; exit 0
           fi
           B=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin
-          build_mk() { make -C apfsprogs/mkapfs clean >/dev/null 2>&1; make -C apfsprogs/mkapfs CC="$1" >/tmp/mk.log 2>&1; }
+          build_mk() { make -C /tmp/apfsprogs/mkapfs clean >/dev/null 2>&1; make -C /tmp/apfsprogs/mkapfs CC="$1" >/tmp/mk.log 2>&1; }
           for T in aarch64:arm64-v8a x86_64:x86_64; do
             D=app/src/main/jniLibs/${T##*:}; mkdir -p "$D"
             CC="$B/${T%%:*}-linux-android24-clang"
             if build_mk "$CC -static" || build_mk "$CC"; then
-              cp apfsprogs/mkapfs/mkapfs "$D/libmkapfs.so"
+              cp /tmp/apfsprogs/mkapfs/mkapfs "$D/libmkapfs.so"
+              chmod 755 "$D/libmkapfs.so"
             else
-              echo "::warning::mkapfs could not be built for ${T%%:*} (APFS formatting will be unavailable)"; tail -n 5 /tmp/mk.log
+              echo "::warning::mkapfs could not be built for ${T%%:*}"; tail -n 5 /tmp/mk.log
             fi
           done
           exit 0
+
+      - name: Build ntfs-3g (mkntfs + ntfs-3g for Windows To Go)
+        run: |
+          set +e
+          sudo apt-get update && sudo apt-get install -y autoconf automake libtool pkg-config
+          B=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export CC="$B/aarch64-linux-android24-clang"
+          export AR="$B/llvm-ar"
+          export RANLIB="$B/llvm-ranlib"
+          export LDFLAGS="-static"
+          if git clone --depth 1 https://github.com /tmp/ntfs3g; then
+            (
+              cd /tmp/ntfs3g && ./autogen.sh && ./configure --host=aarch64-linux-android --disable-shared --enable-static --without-hd && make -j$(nproc)
+            )
+            D="$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"; mkdir -p "$D"
+            [ -f /tmp/ntfs3g/ntfsprogs/mkntfs ] && cp /tmp/ntfs3g/ntfsprogs/mkntfs "$D/libmkntfs.so" && chmod 755 "$D/libmkntfs.so"
+            [ -f /tmp/ntfs3g/src/ntfs-3g ] && cp /tmp/ntfs3g/src/ntfs-3g "$D/libntfs3g.so" && chmod 755 "$D/libntfs3g.so"
+          else
+            echo "::warning::ntfs-3g could not be cloned"
+          fi
+          exit 0
+
+      - name: Build wimlib (wimapply for Windows To Go WIM deployment)
+        run: |
+          set +e
+          B=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export CC="$B/aarch64-linux-android24-clang"
+          export AR="$B/llvm-ar"
+          export RANLIB="$B/llvm-ranlib"
+          export LDFLAGS="-static"
+          if git clone --depth 1 https://github.com /tmp/wimlib; then
+            (
+              cd /tmp/wimlib && ./bootstrap && ./configure --host=aarch64-linux-android --without-libcrypto --without-fuse --without-ntfs-3g --disable-shared --enable-static && make -j$(nproc)
+            )
+            D="$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"; mkdir -p "$D"
+            [ -f /tmp/wimlib/wimapply ] && cp /tmp/wimlib/wimapply "$D/libwimapply.so" && chmod 755 "$D/libwimapply.so"
+          else
+            echo "::warning::wimlib could not be cloned"
+          fi
+          exit 0
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
+
       - run: gradle assembleRelease --no-daemon
+
       - uses: actions/upload-artifact@v4
         with:
           name: ImgMounter-apk
