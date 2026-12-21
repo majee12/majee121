@@ -46,9 +46,7 @@ jobs:
           D=app/src/main/assets/uefi_ntfs; mkdir -p "$D" /tmp/uefi
           dl() { curl -fsSL --retry 3 -o "$2" "$1"; }
           asset() {
-            curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" "https://github.com" \
-
-              | grep -o '"browser_download_url": *"[^"]*"' | cut -d'"' -f4 | grep -E "$2" | head -n 1
+            curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" "https://github.com" | grep -o '"browser_download_url": *"[^"]*"' | cut -d'"' -f4 | grep -E "$2" | head -n 1
           }
           if ! { dl "https://github.com" /tmp/uefi/loader.img && /tmp/7z-x64/7zz x -y -o"$D" /tmp/uefi/loader.img >/dev/null; }; then
             echo "::warning::UEFI:NTFS loader could not be bundled"; rm -rf "$D"; exit 0
