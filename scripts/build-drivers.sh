@@ -82,12 +82,53 @@ cpu = '$CPU'
 endian = 'little'
 
 [built-in options]
+c_args = ['-include', '$WORK/android_compat.h']
 c_link_args = ['-L$PREFIX/lib']
 CROSS
 }
 
 # Bionic has no separate librt (its realtime calls live in libc since API 21), but libfuse asks the linker for -lrt.
 # An empty librt.a satisfies that lookup; the real functions come from libc.
+# Bionic has no pthread_cancel or pthread_setcancelstate, but libfuse uses both. This header is force-included
+# into the libfuse build only (Android defines __ANDROID__). Cancellation is a signal that makes the thread exit.
+# EXPERIMENTAL: untested against a real device; threads blocked in a syscall may take a moment to exit.
+write_compat_header() {
+  cat >"$WORK/android_compat.h" <<'COMPAT'
+#ifndef IMGMOUNTER_ANDROID_COMPAT_H
+#define IMGMOUNTER_ANDROID_COMPAT_H
+#ifdef __ANDROID__
+#include <pthread.h>
+#include <signal.h>
+#include <string.h>
+#ifndef PTHREAD_CANCEL_ENABLE
+#define PTHREAD_CANCEL_ENABLE 0
+#define PTHREAD_CANCEL_DISABLE 1
+#endif
+static inline int pthread_setcancelstate(int state, int *old) {
+    (void)state;
+    if (old) *old = PTHREAD_CANCEL_ENABLE;
+    return 0;
+}
+static void imgmounter_cancel_handler(int sig) {
+    (void)sig;
+    pthread_exit(NULL);
+}
+static inline int pthread_cancel(pthread_t t) {
+    static int installed = 0;
+    if (!installed) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = imgmounter_cancel_handler;
+        sigaction(SIGUSR2, &sa, NULL);
+        installed = 1;
+    }
+    return pthread_kill(t, SIGUSR2);
+}
+#endif
+#endif
+COMPAT
+}
+
 make_librt_stub() {
   mkdir -p "$PREFIX/lib"
   [ -f "$PREFIX/lib/librt.a" ] && return 0
@@ -100,6 +141,7 @@ build_fuse3() {
   rm -rf "$WORK/libfuse"
   git clone --depth 1 --branch fuse-3.16.2 https://github.com/libfuse/libfuse.git "$WORK/libfuse" >"$WORK/fuse3.log" 2>&1 || return 1
   make_librt_stub || return 1
+  write_compat_header
   write_cross
   ( cd "$WORK/libfuse" && meson setup build --cross-file "$WORK/cross-$ABI.txt" \
       --prefix="$PREFIX" --libdir=lib --default-library=static --buildtype=release \
