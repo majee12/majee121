@@ -142,6 +142,8 @@ build_fuse3() {
   [ -f "$PREFIX/lib/libfuse3.a" ] && return 0
   rm -rf "$WORK/libfuse"
   git clone --depth 1 --branch fuse-3.16.2 https://github.com/libfuse/libfuse.git "$WORK/libfuse" >"$WORK/fuse3.log" 2>&1 || return 1
+  # mount_bsd.c is only for BSD (it includes sys/sysctl.h, which Android lacks). Empty it so meson still lists it.
+  : >"$WORK/libfuse/lib/mount_bsd.c"
   make_librt_stub || return 1
   write_compat_header
   write_cross
