@@ -1,0 +1,8 @@
+# hivexsh script: marks the installed Windows as portable (runs from a removable drive).
+# UNVERIFIED syntax: check `hivexsh --help` on the build machine before using --yes.
+cd \ControlSet001\Control
+setval 1
+PortableOperatingSystem
+dword:00000001
+
+commit

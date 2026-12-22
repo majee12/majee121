@@ -1,0 +1,77 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Accept Android licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+      - name: Bundle 7-Zip (optional, for ISO unpacking and Extract)
+        run: |
+          set +e
+          fetch() {
+            for U in "https://github.com/ip7z/7zip/releases/download/24.09/7z2409-linux-$1.tar.xz" "https://www.7-zip.org/a/7z2409-linux-$1.tar.xz"; do
+              curl -fsSL --retry 3 -o "/tmp/7z-$1.tar.xz" "$U" && return 0
+            done
+            return 1
+          }
+          for A in arm64:arm64-v8a x64:x86_64; do
+            S=${A%%:*}; D=app/src/main/jniLibs/${A##*:}
+            mkdir -p "$D" "/tmp/7z-$S"
+            if fetch "$S" && tar -xJf "/tmp/7z-$S.tar.xz" -C "/tmp/7z-$S" && { cp "/tmp/7z-$S/7zzs" "$D/lib7zz.so" || cp "/tmp/7z-$S/7zz" "$D/lib7zz.so"; }; then
+              chmod 755 "$D/lib7zz.so"
+            else
+              echo "::warning::7-Zip for $A could not be bundled (ISO unpacking and Extract will be unavailable)"
+            fi
+          done
+          exit 0
+      - name: Bundle UEFI:NTFS loader + exFAT driver (optional, exFAT flash target)
+        run: |
+          set +e
+          D=app/src/main/assets/uefi_ntfs; mkdir -p "$D" /tmp/uefi
+          dl() { curl -fsSL --retry 3 -o "$2" "$1"; }
+          asset() { curl -fsSL --retry 3 "https://api.github.com/repos/$1/releases/latest" | grep -o '"browser_download_url": *"[^"]*"' | cut -d'"' -f4 | grep -E "$2" | head -n 1; }
+          if ! { dl "https://github.com/pbatard/rufus/raw/master/res/uefi/uefi-ntfs.img" /tmp/uefi/loader.img && /tmp/7z-x64/7zz x -y -o"$D" /tmp/uefi/loader.img >/dev/null; }; then
+            echo "::warning::UEFI:NTFS loader could not be bundled (exFAT and NTFS flash targets will be unavailable)"; rm -rf "$D"; exit 0
+          fi
+          R=$(find "$D" -maxdepth 2 -ipath '*/efi/rufus' -type d | head -n 1)
+          if [ -z "$R" ]; then mkdir -p "$D/efi/rufus"; R="$D/efi/rufus"; fi
+          N=0
+          for A in x64 aa64 ia32 arm; do
+            U=$(asset pbatard/EfiFs "exfat_${A}\.efi$")
+            [ -n "$U" ] && dl "$U" "$R/exfat_${A}.efi" && N=$((N+1))
+          done
+          if [ "$N" -eq 0 ]; then echo "::warning::exFAT UEFI driver could not be downloaded (exFAT flash target will be unavailable, NTFS still works)"; fi
+          exit 0
+      - name: Build bundled filesystem drivers (optional, FUSE fallbacks)
+        continue-on-error: true
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y meson ninja-build autoconf automake libtool pkg-config scons cmake gettext
+          for ABI in arm64-v8a x86_64; do
+            bash scripts/build-drivers.sh "$ABI" || echo "::warning::driver build for $ABI failed"
+          done
+      - name: Upload driver build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: driver-build-logs
+          path: build-drivers/*.log
+          if-no-files-found: ignore
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - run: gradle assembleRelease --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ImgMounter-apk
+          path: app/build/outputs/apk/release/*.apk
