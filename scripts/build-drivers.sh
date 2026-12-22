@@ -82,7 +82,7 @@ cpu = '$CPU'
 endian = 'little'
 
 [built-in options]
-c_args = ['-include', '$WORK/android_compat.h']
+c_args = ['-I$WORK', '-include', '$WORK/android_compat.h']
 c_link_args = ['-L$PREFIX/lib']
 CROSS
 }
@@ -93,6 +93,8 @@ CROSS
 # into the libfuse build only (Android defines __ANDROID__). Cancellation is a signal that makes the thread exit.
 # EXPERIMENTAL: untested against a real device; threads blocked in a syscall may take a moment to exit.
 write_compat_header() {
+  # mount_bsd.c includes an autotools config.h that the meson build never creates (it is only used on BSD).
+  : >"$WORK/config.h"
   cat >"$WORK/android_compat.h" <<'COMPAT'
 #ifndef IMGMOUNTER_ANDROID_COMPAT_H
 #define IMGMOUNTER_ANDROID_COMPAT_H
