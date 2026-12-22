@@ -252,7 +252,7 @@ fun gptLayoutN(parts: List<GptPart>, diskSectors: Long): Pair<ByteArray, ByteArr
 }
 
 private fun gptLayout(partLba: Long, partSectors: Long, diskSectors: Long, label: String) =
-    gptLayoutN(listOf(GptPart(GPT_BASIC, partLba, partSectors, label)), diskSectors)
+    gptLayoutN(listOf(GptPart(GPT_ESP, partLba, partSectors, label)), diskSectors)
 
 fun buildFat32(root: FNode, vs: Long, label: String, gpt: Boolean = false, diskSectors: Long = 0, spcOverride: Int = 0, partLba: Int = 2048, embedded: Boolean = false): FatPlan {
     val p = volPlan(vs, spcOverride)
@@ -304,7 +304,7 @@ fun buildFat32(root: FNode, vs: Long, label: String, gpt: Boolean = false, diskS
     val mbr = ByteBuffer.allocate(512).order(ByteOrder.LITTLE_ENDIAN)
     mbr.putInt(440, Random.nextInt())
     mbr.put(446, 0x80.toByte()); mbr.put(447, 0xFE.toByte()); mbr.put(448, 0xFF.toByte()); mbr.put(449, 0xFF.toByte())
-    mbr.put(450, 0x0C); mbr.put(451, 0xFE.toByte()); mbr.put(452, 0xFF.toByte()); mbr.put(453, 0xFF.toByte())
+    mbr.put(450, 0xEF.toByte()); mbr.put(451, 0xFE.toByte()); mbr.put(452, 0xFF.toByte()); mbr.put(453, 0xFF.toByte())
     mbr.putInt(454, partLba); mbr.putInt(458, vs.toInt())
     mbr.put(510, 0x55); mbr.put(511, 0xAA.toByte())
 

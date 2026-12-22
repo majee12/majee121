@@ -1,0 +1,45 @@
+package com.example.imgmounter
+
+import java.io.File
+
+/**
+ * A userspace (FUSE) filesystem driver bundled as jniLibs/<abi>/lib<name>.so. Android extracts these with the
+ * exec bit set (useLegacyPackaging = true), so they run from nativeLibraryDir. They are used only when the kernel
+ * can't mount a filesystem, so the app doesn't depend on which drivers the phone's kernel was built with.
+ * Built by scripts/build-drivers.sh. A driver that wasn't bundled simply isn't offered.
+ */
+class FsDriver(
+    /** Filesystem type this driver serves, using the names mountImage uses (ext4, ntfs, exfat, hfsplus, apfs). */
+    val fs: String,
+    /** File inside nativeLibraryDir. */
+    val libName: String,
+    /** Shown in messages. */
+    val title: String,
+    /** Mount options for ro/rw. The build script checks these flags against the driver's --help output. */
+    val args: (ro: Boolean) -> String
+)
+
+object Drivers {
+    /** Set once from MainActivity: applicationInfo.nativeLibraryDir. */
+    @Volatile var nativeDir: String = ""
+
+    /** Exposes a byte range of an image as a plain file, so no kernel loop device is needed (native/imgview). */
+    const val IMGVIEW_LIB = "libimgview.so"
+
+    val all: List<FsDriver> = listOf(
+        FsDriver("ntfs", "libntfs3g.so", "ntfs-3g") { ro -> if (ro) "-o ro,windows_names" else "-o rw,windows_names" },
+        FsDriver("ext4", "libfuse2fs.so", "fuse2fs") { ro -> if (ro) "-o ro" else "-o rw" },
+        FsDriver("exfat", "libexfatfuse.so", "exfat-fuse") { ro -> if (ro) "-o ro" else "-o rw" },
+        FsDriver("hfsplus", "libhfsfuse.so", "hfsfuse") { ro -> if (ro) "-o ro" else "-o rw" },
+        FsDriver("apfs", "libapfsfuse.so", "apfs-fuse") { _ -> "-o ro" }   // apfs-fuse is read-only by design
+    )
+
+    fun byFs(fs: String): FsDriver? = all.firstOrNull { it.fs == fs }
+
+    /** The first filesystem in [types] that has a bundled driver present in the app. */
+    fun forTypes(types: List<String>): FsDriver? =
+        types.mapNotNull { byFs(it) }.firstOrNull { nativeDir.isNotEmpty() && File(nativeDir, it.libName).exists() }
+
+    /** Which drivers this build actually contains, for the Diagnostics line. */
+    fun bundled(): List<String> = all.filter { nativeDir.isNotEmpty() && File(nativeDir, it.libName).exists() }.map { it.title }
+}

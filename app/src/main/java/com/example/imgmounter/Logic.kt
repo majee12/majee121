@@ -119,33 +119,106 @@ suspend fun parsePartitions(file: String): List<Part> {
 
 // ---------- Mounting ----------
 
-suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs: String, visible: Boolean): Pair<Boolean, String> {
+/**
+ * Filesystem order to try for an image. ISO 9660 and UDF are recognised from the volume descriptors:
+ * Windows ISOs are UDF bridge images, so UDF is tried first; ISO 9660 can't show files over 4 GB.
+ */
+suspend fun fsOrderFor(file: String, offset: Long, fs: String): String {
+    if (fs != "auto") return fs
+    val head = readBytes(realPath(file), offset + 32768, 16384)
+    if (head.size < 2100) return "ext4 vfat exfat ntfs3 hfsplus hfs iso9660 udf"
+    val iso = String(head, 1, 5, Charsets.ISO_8859_1) == "CD001"
+    val udf = String(head, Charsets.ISO_8859_1).let { it.contains("NSR02") || it.contains("NSR03") }
+    return when {
+        udf -> "udf iso9660 ext4 vfat exfat ntfs3 hfsplus hfs"
+        iso -> "iso9660 udf ext4 vfat exfat ntfs3 hfsplus hfs"
+        else -> "ext4 vfat exfat ntfs3 hfsplus hfs iso9660 udf"
+    }
+}
+
+/**
+ * Mounts one filesystem from an image. Order:
+ *   1. kernel loop device + kernel filesystem driver (fastest)
+ *   2. bundled FUSE driver on the loop device, if a loop device exists
+ *   3. bundled FUSE driver on an imgview file, if the kernel has no loop device at all (no kernel support needed)
+ * [length] is the byte length of the range (0 = to the end of the image).
+ */
+suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs: String, visible: Boolean, length: Long = 0L): Pair<Boolean, String> {
     val base = file.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_") + tag
     val root = if (visible) "/data/media/0/Mounted" else "/mnt/imgmount"
     val mp = "$root/$base"
+    val view = "/mnt/imgview/$base"
     val binds = if (visible) "for BT in $BIND_LIST; do [ -d \"\${BT%/Mounted}\" ] && mkdir -p \"\$BT/$base\" 2>/dev/null && mount --bind ${q(mp)} \"\$BT/$base\" 2>/dev/null; done" else ":"
-    val types = if (fs == "auto") "iso9660 udf ext4 vfat exfat ntfs3 hfsplus hfs" else fs
-    // '@' becomes '$' (shell variables) before any user values are inserted
-    val script = """
-        DEV=@(losetup -f) || { echo "No free loop device"; exit 1; }
-        losetup {{RO}} {{OFF}} @DEV {{F}} || { echo "losetup failed (loop not supported?)"; exit 1; }
-        mkdir -p {{MP}} && chmod 777 {{ROOT}} 2>/dev/null
-        CTX=",context=u:object_r:media_rw_data_file:s0"
-        for T in {{TYPES}}; do
-          case "@T" in vfat|exfat|hfsplus|hfs|iso9660|udf|ntfs3) X=",uid=1023,gid=1023";; *) X="";; esac
-          for E in "@CTX@X" "@CTX" "@X" ""; do
-            if mount -t @T -o {{OPT}}@E @DEV {{MP}} 2>/dev/null; then
-              {{BINDS}}
-              echo "Mounted at {{SHOW}}"; exit 0
+    val types = fsOrderFor(file, offset, fs)
+    val real = realPath(file)
+    val imgview = "${Drivers.nativeDir}/${Drivers.IMGVIEW_LIB}"
+    // Bundled FUSE driver, tried only after the kernel attempts. Source is the loop device if one was attached,
+    // otherwise an imgview file that exposes the same byte range.
+    val userspace = Drivers.forTypes(types.split(" "))?.let { d ->
+        val bin = "${Drivers.nativeDir}/${d.libName}"
+        """
+        if [ -c /dev/fuse ]; then
+          SRC=""
+          if [ "@LOOPED" = 1 ]; then
+            SRC=@DEV
+          elif [ -x ${q(imgview)} ]; then
+            mkdir -p ${q(view)}
+            ${q(imgview)} ${if (ro) "ro" else "rw"} ${q(real)} $offset $length ${q(view)} >/dev/null 2>&1
+            sleep 1
+            SRC=${q(view)}/disk
+          fi
+          if [ -n "@SRC" ]; then
+            ${q(bin)} ${d.args(ro)} "@SRC" ${q(mp)} >/dev/null 2>&1
+            sleep 1
+            if grep -q ' ${mp} ' /proc/mounts; then
+              ${binds}
+              echo "Mounted with the bundled ${d.title} driver at ${disp(mp)}"
+              exit 0
             fi
+          fi
+          LAST="the bundled ${d.title} driver could not mount it"
+          umount ${q(view)} 2>/dev/null
+        else
+          LAST="this phone has no FUSE device (/dev/fuse)"
+        fi
+        """.trimIndent().replace("@", "$")
+    } ?: ""
+    // Written with '@' for shell '$' so Kotlin doesn't read them as templates. Plain double quotes inside raw strings.
+    val script = """
+        DEV=@(losetup -f 2>/dev/null)
+        LOOPED=0
+        if [ -n "@DEV" ]; then
+          losetup {{RO}} {{OFF}} @DEV {{F}} 2>/dev/null && LOOPED=1
+          [ "@LOOPED" = 0 ] && losetup {{OFF}} @DEV {{F}} 2>/dev/null && LOOPED=1
+        fi
+        mkdir -p {{MP}}
+        chmod 777 {{ROOT}} 2>/dev/null
+        CTX=",context=u:object_r:media_rw_data_file:s0"
+        LAST="the kernel has no loop device"
+        if [ "@LOOPED" = 1 ]; then
+          LAST="no kernel filesystem type worked"
+          for T in {{TYPES}}; do
+            case "@T" in vfat|exfat|hfsplus|hfs|iso9660|udf|ntfs3) X=",uid=1023,gid=1023" ;; *) X="" ;; esac
+            for E in "@CTX@X" "@CTX" "@X" ""; do
+              OUT=@(mount -t @T -o {{OPT}}@E @DEV {{MP}} 2>&1) && {
+                {{BINDS}}
+                echo "Mounted at {{SHOW}}"
+                exit 0
+              }
+              LAST="@T: @OUT"
+            done
           done
-        done
-        losetup -d @DEV; rmdir {{MP}}
-        echo "Mount failed: this kernel has no driver for that filesystem. Use Browse (no mount) or Extract."; exit 1
+        fi
+{{USERSPACE}}
+        if [ "@LOOPED" = 1 ]; then losetup -d @DEV 2>/dev/null; fi
+        rmdir {{MP}} 2>/dev/null
+        echo "Mount failed. @LAST"
+        exit 1
     """.trimIndent().replace("@", "$")
         .replace("{{RO}}", if (ro) "-r" else "").replace("{{OFF}}", if (offset > 0) "-o $offset" else "")
-        .replace("{{OPT}}", if (ro) "ro" else "rw").replace("{{F}}", q(file))
+        .replace("{{OPT}}", if (ro) "ro" else "rw").replace("{{F}}", q(real))
         .replace("{{MP}}", q(mp)).replace("{{ROOT}}", q(root)).replace("{{TYPES}}", types).replace("{{SHOW}}", disp(mp)).replace("{{BINDS}}", binds)
+        .replace("{{USERSPACE}}", userspace)
     val (c, o) = Root.run(ns(script))
     return (c == 0) to o.lines().lastOrNull().orEmpty()
 }
@@ -153,7 +226,7 @@ suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs:
 suspend fun unmountImage(m: Mount): String {
     val nm = m.mp.substringAfterLast('/')
     val s = "for BT in $BIND_LIST; do umount -l \"\$BT/$nm\" 2>/dev/null; done; " +
-        "umount ${q(m.mp)} || umount -l ${q(m.mp)}; losetup -d ${m.dev}; rmdir ${q(m.mp)}; echo done"
+        "umount ${q(m.mp)} || umount -l ${q(m.mp)}; umount -l ${q("/mnt/imgview/$nm")} 2>/dev/null; rmdir ${q("/mnt/imgview/$nm")} 2>/dev/null; losetup -d ${m.dev} 2>/dev/null; rmdir ${q(m.mp)}; echo done"
     val (_, o) = Root.run(ns(s))
     return if (o.endsWith("done")) "Unmounted ${disp(m.mp)}" else o
 }

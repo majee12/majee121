@@ -28,9 +28,14 @@ fun FlashScreen() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
+    var win by remember { mutableStateOf(false) }
+    var gpt by remember { mutableStateOf(true) }
+    var fs by remember { mutableStateOf("fat32") }
     var wtg by remember { mutableStateOf(false) }
     var wtgIndex by remember { mutableStateOf("1") }
     var wtgGb by remember { mutableStateOf("32") }
+    var cluster by remember { mutableIntStateOf(0) }
+    var vlabel by remember { mutableStateOf("BOOTABLE") }
     var source by remember { mutableStateOf("") }
     var winIso by remember { mutableStateOf("") }
     var winDir by remember { mutableStateOf("") }
@@ -48,7 +53,7 @@ fun FlashScreen() {
     var job by remember { mutableStateOf<Job?>(null) }
     var wimList by remember { mutableStateOf<List<WimImageInfo>>(emptyList()) }
     val winSource = if (winIso.isNotBlank()) winIso else winDir
-    val activeSource = if (wtg) winSource else source
+    val activeSource = if (win) winSource else source
     val isDmg = source.lowercase().endsWith(".dmg")
 
     LaunchedEffect(winDir) {
@@ -71,11 +76,11 @@ fun FlashScreen() {
                 val outPath = folder.trimEnd('/') + "/" + name.trim()
                 withContext(Dispatchers.IO) {
                     if (usbDrive == null && File(outPath).exists()) throw IOException("A file with that name already exists")
-                    val sink: Sink = if (usbDrive != null) UsbSink(UsbDisk.open(ctx, usbDrive)) else FileSink(outPath, if (wtg) 0L else extraBytes)
+                    val sink: Sink = if (usbDrive != null) UsbSink(UsbDisk.open(ctx, usbDrive)) else FileSink(outPath, if (win) 0L else extraBytes)
                     var staged: File? = null
                     try {
                         val cancel = { !isActive }
-                        if (wtg) {
+                        if (win) {
                             var dir = File(winSource)
                             if (!dir.isDirectory) {
                                 val st = File(ctx.externalCacheDir ?: ctx.cacheDir, "winiso")
@@ -86,8 +91,9 @@ fun FlashScreen() {
                                 extractIso(ctx.applicationInfo.nativeLibraryDir + "/lib7zz.so", dir, st, cancel) { f -> frac = f }
                                 dir = st
                             }
-                            phase = "Writing Windows To Go drive"; frac = 0f
-                            buildWtgMedia(dir, sink, "BOOTABLE", wtgIndex.toIntOrNull() ?: 1, (wtgGb.toLongOrNull() ?: 32L) shl 30, cancel) { d, t -> frac = if (t > 0) d.toFloat() / t else -1f }
+                            phase = if (wtg) "Writing Windows To Go drive" else "Writing Windows installer"; frac = 0f
+                            if (wtg) buildWtgMedia(dir, sink, vlabel, wtgIndex.toIntOrNull() ?: 1, (wtgGb.toLongOrNull() ?: 32L) shl 30, cancel) { d, t -> frac = if (t > 0) d.toFloat() / t else -1f }
+                            else buildWindowsMedia(dir, sink, extraBytes, BootOptions(gpt, vlabel, cluster, fs), if (fs != "fat32") loadEspTree(ctx.assets) else null, cancel) { d, t -> frac = if (t > 0) d.toFloat() / t else -1f }
                         } else {
                             phase = "Writing image"
                             flashBlocking(source, sink, cancel) { d, t -> frac = if (t > 0) d.toFloat() / t else -1f }
@@ -105,37 +111,70 @@ fun FlashScreen() {
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(!wtg, { wtg = false }, { Text("Disk image") })
-            FilterChip(wtg, { wtg = true }, { Text("Windows To Go") })
+            FilterChip(!win, { win = false; wtg = false }, { Text("Disk image") })
+            FilterChip(win && !wtg, { win = true; wtg = false }, { Text("Bootable ISO (UEFI)") })
+            FilterChip(win && wtg, { win = true; wtg = true }, { Text("Windows To Go") })
         }
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Badge(Ic.Disc, Hue.Orange); Spacer(Modifier.width(14.dp))
-                    Text(if (wtg) "ISO or setup files" else "Image to write", style = MaterialTheme.typography.titleMedium)
+                    Text(if (win) "ISO or setup files" else "Image to write", style = MaterialTheme.typography.titleMedium)
                 }
-                if (wtg) {
+                if (win) {
                     PathField(winIso, "ISO file", true) { winIso = it; winDir = "" }
                     PathField(winDir, "or extracted folder", false) { winDir = it; winIso = "" }
-                    Text(
+                    if (wtg) Text(
                         "Windows To Go: the drive gets the installer plus a setup script. On the first PC boot (UEFI) it creates an NTFS partition in the free space, applies the edition below with DISM, writes the boot files with bcdboot and restarts into Windows. Needs a drive of 32 GB or more; a USB SSD works best.",
+                        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
+                    ) else Text(
+                        "Copies the ISO's files onto a FAT32 drive that boots in UEFI mode: Windows installers, most Linux live ISOs and many tools. A Windows install.wim over 4 GB is split into install.swm parts automatically, as Dism++ and Windows' own tools do on a PC.",
                         style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
                     )
                     if (wimList.isNotEmpty()) {
                         Text("Windows editions in this installer", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                         wimList.forEach { Text(it.index.toString() + " · " + it.name + if (it.bytes > 0) "  (" + human(it.bytes) + ")" else "", style = MaterialTheme.typography.bodyMedium) }
                     }
-                    OutlinedTextField(wtgIndex, { wtgIndex = it.filter { c -> c.isDigit() }.take(3) }, label = { Text("Edition number to install") }, singleLine = true,
+                    if (wtg) OutlinedTextField(wtgIndex, { wtgIndex = it.filter { c -> c.isDigit() }.take(3) }, label = { Text("Edition number to install") }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
                         supportingText = { Text("Pick the extracted folder instead of the ISO to see the edition numbers here.") })
                 } else {
                     PathField(source, "ISO / IMG / DMG", true) { source = it }
                     Text(
                         if (isDmg) "Apple disk image: converted to a raw disk and written. Zlib, raw and zero blocks are supported. Boots Intel Macs only, and only if the DMG itself is bootable (for example BaseSystem.dmg)."
-                        else "Raw images (.iso, .img, .bin) are copied as they are. .gz and .zip are unpacked on the fly. Hybrid ISOs boot on PCs. Official Windows ISOs aren't hybrid, so they won't boot this way.",
+                        else "Raw images (.iso, .img, .bin) are copied as they are. .gz and .zip are unpacked on the fly. Hybrid ISOs boot on PCs. Official Windows ISOs aren't hybrid: use the Windows installer mode.",
                         style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
                     )
                 }
+            }
+        }
+        if (win && !wtg) Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Badge(Ic.Folder, Hue.Green); Spacer(Modifier.width(14.dp)); Text("Drive properties", style = MaterialTheme.typography.titleMedium)
+                }
+                Text("Partition scheme", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(gpt, { gpt = true }, { Text("GPT") })
+                    FilterChip(!gpt, { gpt = false }, { Text("MBR") })
+                }
+                Text("Target system", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                Text("UEFI (non-CSM)", style = MaterialTheme.typography.bodyLarge)
+                Text("Legacy BIOS boot needs boot code that isn't included. For hybrid Linux ISOs that must boot on BIOS PCs, use Disk image mode.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Text("File system", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(fs == "fat32", { fs = "fat32" }, { Text("FAT32") })
+                    FilterChip(fs == "exfat", { fs = "exfat" }, { Text("exFAT") })
+                    FilterChip(fs == "ntfs", { fs = "ntfs" }, { Text("NTFS") })
+                }
+                Text(when (fs) { "exfat" -> "exFAT has no 4 GB file limit, so install.wim stays in one piece. UEFI can't read exFAT natively, so the drive gets a second 34 MB FAT32 loader partition with an exFAT driver (UEFI:NTFS style). Secure Boot must be off."; "ntfs" -> "NTFS written by the app itself (cluster size up to 4 KB), no 4 GB limit. UEFI needs a driver, so the drive gets a second 34 MB FAT32 loader partition (UEFI:NTFS). Secure Boot must be off. Experimental: run chkdsk on the result."; else -> "FAT32 is what UEFI firmware reads natively. Files over 4 GB (install.wim) are split automatically." }, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Text("Cluster size", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "Default", 4096 to "4 KB", 8192 to "8 KB", 16384 to "16 KB", 32768 to "32 KB").forEach { (v, label) ->
+                        FilterChip(cluster == v, { cluster = v }, { Text(label) })
+                    }
+                }
+                OutlinedTextField(vlabel, { vlabel = it.take(11) }, label = { Text("Volume label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         }
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {

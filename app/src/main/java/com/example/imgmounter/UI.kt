@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,6 +64,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        Drivers.nativeDir = applicationInfo.nativeLibraryDir
         setContent {
             val dark = isSystemInDarkTheme()
             val ctx = LocalContext.current
@@ -226,7 +228,17 @@ fun App(resumeTick: Int = 0) {
             },
             onMount = { idx, part, ro, fs, vis ->
                 pick = null
-                job { mountImage(f, part?.offset ?: 0L, if (part != null) "_p${idx + 1}" else "", ro, fs, vis).second }
+                job {
+                    val r = mountImage(f, part?.offset ?: 0L, if (part != null) "_p${idx + 1}" else "", ro, fs, vis, part?.size ?: 0L)
+                    if (r.first || !f.lowercase().endsWith(".iso")) r.second
+                    else {
+                        // The phone can't mount this ISO (usually no UDF driver): extract it with 7-Zip and open the folder.
+                        val nm = f.substringAfterLast('/')
+                        val e = extract7z(ctx.applicationInfo.nativeLibraryDir + "/lib7zz.so", f, nm)
+                        if (e.first) { path = extractDir(nm); tab = 0; "Kernel can't mount this ISO (${r.second}). Opened an extracted copy instead. ${e.second}" }
+                        else "Mount failed: ${r.second}. Extraction also failed: ${e.second}"
+                    }
+                }
             })
     }
 
@@ -305,6 +317,7 @@ fun Browse(
     fun full(n: String) = path.trimEnd('/') + "/" + n.trimEnd('/')
     fun doJob(block: suspend () -> String) = onJob { val m = block(); tick++; m }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth().padding(16.dp, 4.dp)) {
             Column(Modifier.padding(16.dp)) {
@@ -372,6 +385,12 @@ fun Browse(
                 }
             }
         }
+    }
+    if (sel.isEmpty()) FloatingActionButton(
+        onClick = { input = ""; dlg = "mkdir" },
+        modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
+        containerColor = cs.primaryContainer, contentColor = cs.onPrimaryContainer, shape = RoundedCornerShape(20.dp)
+    ) { Icon(Ic.NewFolder, "New folder") }
     }
 
     if (jump) PathPicker(path, false, "Go to folder", { jump = false }) { onPath(it); jump = false }
@@ -561,25 +580,34 @@ fun HfsBrowser(vol: HfsVolume, onDismiss: () -> Unit, onCopy: (List<HEntry>) -> 
 @Composable
 fun PathPicker(start: String, pickFile: Boolean, title: String? = null, onDismiss: () -> Unit, onPick: (String) -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    // A fixed height keeps the sheet from measuring the list at an unbounded height; that is what made scrolling jump.
+    val sheetHeight = LocalConfiguration.current.screenHeightDp.dp * 0.8f
     var cur by remember { mutableStateOf(start) }
     var items by remember { mutableStateOf(listOf<String>()) }
     var err by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(cur) { val (l, e) = listDir(cur); items = l.filter { it.endsWith("/") || pickFile }; err = e }
+    var tick by remember { mutableIntStateOf(0) }
+    var mkOpen by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(cur, tick) { val (l, e) = listDir(cur); items = l.filter { it.endsWith("/") || pickFile }; err = e }
     val imgExt = setOf("img", "iso", "raw", "dmg", "sqsh", "squashfs")
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = cs.surfaceContainerHigh) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f)) {
-            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton({ cur = cur.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" } }) { Icon(Ic.Up, "Up") }
+        Column(Modifier.fillMaxWidth().height(sheetHeight)) {
+            Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton({ cur = cur.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }; note = null }) { Icon(Ic.Up, "Up") }
                 Column(Modifier.weight(1f)) {
                     Text(title ?: if (pickFile) "Choose an image" else "Choose a folder", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                     Text(cur, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                TextButton({ cur = "/sdcard" }) { Text("Internal") }
+                if (!pickFile) IconButton({ newName = ""; mkOpen = true }) { Icon(Ic.NewFolder, "New folder") }
+                TextButton({ cur = "/sdcard"; note = null }) { Text("Internal") }
             }
+            note?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant) }
             HorizontalDivider(color = cs.outlineVariant)
-            LazyColumn(Modifier.weight(1f)) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 err?.let { item { Text(it, Modifier.padding(16.dp), color = cs.error) } }
-                if (err == null && items.isEmpty()) item { Text(if (pickFile) "Nothing here" else "No subfolders", Modifier.padding(16.dp), color = cs.onSurfaceVariant) }
+                if (err == null && items.isEmpty()) item { Text(if (pickFile) "Nothing here" else "No subfolders. Use + to create one.", Modifier.padding(16.dp), color = cs.onSurfaceVariant) }
                 itemsIndexed(items, key = { _, n -> n }) { _, n ->
                     val dir = n.endsWith("/")
                     val nm = n.trimEnd('/')
@@ -589,13 +617,18 @@ fun PathPicker(start: String, pickFile: Boolean, title: String? = null, onDismis
                         headlineContent = { Text(nm, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingContent = { Icon(if (dir) Ic.Folder else if (img) Ic.Disc else Ic.File, null, tint = if (dir) Hue.Blue else if (img) Hue.Green else Hue.Slate) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable { if (dir) cur = fp else onPick(fp) }
+                        modifier = Modifier.clickable { if (dir) { cur = fp; note = null } else onPick(fp) }
                     )
                 }
             }
             if (!pickFile) Button({ onPick(cur) }, Modifier.fillMaxWidth().padding(16.dp).height(52.dp)) { Text("Use this folder") }
         }
     }
+    if (mkOpen) CleanDialog(Ic.NewFolder, cs.primary, "New folder", { mkOpen = false }, "Create", cs.primary, {
+        mkOpen = false
+        val n = newName
+        scope.launch { note = makeDir(cur, n); tick++ }
+    }) { OutlinedTextField(newName, { newName = it }, singleLine = true, label = { Text("Folder name") }) }
 }
 
 /** Read-only field; tapping it opens the folder/image picker. */
