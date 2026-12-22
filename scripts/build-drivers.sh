@@ -80,13 +80,26 @@ system = 'android'
 cpu_family = '$CPU'
 cpu = '$CPU'
 endian = 'little'
+
+[built-in options]
+c_link_args = ['-L$PREFIX/lib']
 CROSS
+}
+
+# Bionic has no separate librt (its realtime calls live in libc since API 21), but libfuse asks the linker for -lrt.
+# An empty librt.a satisfies that lookup; the real functions come from libc.
+make_librt_stub() {
+  mkdir -p "$PREFIX/lib"
+  [ -f "$PREFIX/lib/librt.a" ] && return 0
+  printf 'int imgmounter_librt_stub;\n' >"$WORK/rt_stub.c"
+  "$CC" -c "$WORK/rt_stub.c" -o "$WORK/rt_stub.o" && "$AR" rcs "$PREFIX/lib/librt.a" "$WORK/rt_stub.o"
 }
 
 build_fuse3() {
   [ -f "$PREFIX/lib/libfuse3.a" ] && return 0
   rm -rf "$WORK/libfuse"
   git clone --depth 1 --branch fuse-3.16.2 https://github.com/libfuse/libfuse.git "$WORK/libfuse" >"$WORK/fuse3.log" 2>&1 || return 1
+  make_librt_stub || return 1
   write_cross
   ( cd "$WORK/libfuse" && meson setup build --cross-file "$WORK/cross-$ABI.txt" \
       --prefix="$PREFIX" --libdir=lib --default-library=static --buildtype=release \
