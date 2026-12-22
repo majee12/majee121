@@ -137,6 +137,7 @@ fun App(resumeTick: Int = 0) {
     var diag by remember { mutableStateOf("") }
     var clip by remember { mutableStateOf<Clip?>(null) }
     var extractFor by remember { mutableStateOf<String?>(null) }
+    var askExtract by remember { mutableStateOf<String?>(null) }
     var hfs by remember { mutableStateOf<HfsVolume?>(null) }
     var hfsCopy by remember { mutableStateOf<List<HEntry>?>(null) }
     val prefs = remember { ctx.getSharedPreferences("prefs", android.content.Context.MODE_PRIVATE) }
@@ -145,7 +146,8 @@ fun App(resumeTick: Int = 0) {
     LaunchedEffect(resumeTick) { storageOk = Storage.granted(ctx) }
     val legacyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { storageOk = Storage.granted(ctx) }
     fun grantStorage() = Storage.request(ctx) { legacyLauncher.launch(Storage.LEGACY) }
-    fun refresh() = scope.launch { mounts = listMounts(); usb = usbStatus() }
+    var usbOn by remember { mutableStateOf(false) }
+    fun refresh() = scope.launch { mounts = listMounts(); usb = usbStatus() ?: usb.takeIf { usbOn } }
     val prog = remember { Prog() }
     fun job(block: suspend (Prog) -> String) = scope.launch {
         prog.reset(); busy = true; val msg = block(prog); busy = false
@@ -202,10 +204,12 @@ fun App(resumeTick: Int = 0) {
                         onStart = { ro, cd, mode ->
                             job {
                                 mounts.firstOrNull { it.file == realPath(usbFile) }?.let { unmountImage(it) }
-                                shareUsb(usbFile, ro, cd, mode)
+                                val m = shareUsb(usbFile, ro, cd, mode)
+                                if (m.startsWith("Sharing")) { usbOn = true; usb = usbFile to ro }
+                                m
                             }
                         },
-                        onStop = { job { stopUsb() } },
+                        onStop = { job { val m = stopUsb(); usbOn = false; usb = null; m } },
                         onDiag = { scope.launch { busy = true; diag = usbDiag(); busy = false } },
                         onCopy = {
                             val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -232,11 +236,9 @@ fun App(resumeTick: Int = 0) {
                     val r = mountImage(f, part?.offset ?: 0L, if (part != null) "_p${idx + 1}" else "", ro, fs, vis, part?.size ?: 0L)
                     if (r.first || !f.lowercase().endsWith(".iso")) r.second
                     else {
-                        // The phone can't mount this ISO (usually no UDF driver): extract it with 7-Zip and open the folder.
-                        val nm = f.substringAfterLast('/')
-                        val e = extract7z(ctx.applicationInfo.nativeLibraryDir + "/lib7zz.so", f, nm)
-                        if (e.first) { path = extractDir(nm); tab = 0; "Kernel can't mount this ISO (${r.second}). Opened an extracted copy instead. ${e.second}" }
-                        else "Mount failed: ${r.second}. Extraction also failed: ${e.second}"
+                        // The phone can't mount this ISO (usually no UDF driver). Ask before extracting: it writes the whole ISO to storage.
+                        askExtract = f
+                        "Kernel can't mount this ISO (${r.second}). You can extract it instead."
                     }
                 }
             })
@@ -255,6 +257,12 @@ fun App(resumeTick: Int = 0) {
             hfsCopy = null
             job { p -> val v = hfs; if (v == null) "Volume closed" else copyOut(v, items, dest) { f -> p.label = "Copying files"; p.fraction = f } }
         }
+    }
+
+    askExtract?.let { f ->
+        CleanDialog(Ic.Folder, cs.primary, "Extract this ISO?", { askExtract = null }, "Choose folder", cs.primary, {
+            extractFor = f; askExtract = null
+        }) { Text(f.substringAfterLast('/') + " can't be mounted on this phone. Extracting copies its files to a folder you choose, and needs about the ISO's size in free space.") }
     }
 
     extractFor?.let { f ->
@@ -772,7 +780,7 @@ fun UsbScreen(
                     }
                     status?.let { Pill(if (it.second) "Read-only" else "Read-write", cs.surface, cs.onSurface) }
                 }
-                if (status != null) { Spacer(Modifier.height(12.dp)); FilledTonalButton(onStop) { Text("Stop sharing") } }
+                if (status != null) { Spacer(Modifier.height(12.dp)); FilledTonalButton(onStop) { Text("Disconnect USB") } }
             }
         }
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {

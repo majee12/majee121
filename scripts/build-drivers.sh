@@ -38,8 +38,13 @@ export CC CXX AR RANLIB
 export CFLAGS="-fPIE -fPIC -O2" LDFLAGS="-static-libgcc"
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
 
-fetch() { # url dir
-  [ -d "$2" ] || { git clone --depth 1 --branch "$3" "$1" "$2" || return 1; }
+# fetch URL REF DIR: shallow-clones one tag or branch into DIR (a partial clone from a failed run is removed first).
+fetch() {
+  local url="$1" ref="$2" dir="$3"
+  if [ ! -d "$dir/.git" ]; then
+    rm -rf "$dir"
+    git clone --depth 1 --branch "$ref" "$url" "$dir" || return 1
+  fi
 }
 
 # Every driver must show the mount flags it's given in its own --help output, or it is dropped.
@@ -57,24 +62,37 @@ install_lib() { # built-binary libname
 }
 
 # --- static libfuse3 (shared by every FUSE driver below)
-build_fuse3() {
-  [ -f "$PREFIX/lib/libfuse3.a" ] && return 0
-  fetch https://github.com/libfuse/libfuse.git fuse-3.16.2 "$WORK/libfuse" || return 1
-  ( cd "$WORK/libfuse" && rm -rf build && mkdir build && cd build
-    meson setup .. --default-library=static --prefix="$PREFIX" \
-      -Dexamples=false -Dutils=false -Dtests=false \
-      --cross-file <(printf "[host_machine]\nsystem='android'\ncpu_family='%s'\ncpu='%s'\nendian='little'\n[binaries]\nc='%s'\ncpp='%s'\nar='%s'\nstrip='%s'\n" \
-        "${ABI%%-*}" "${TRIPLE%%-*}" "$CC" "$CXX" "$AR" "$STRIP") \
-      && ninja -j"$JOBS" && ninja install ) >"$WORK/fuse3.log" 2>&1
+# Meson needs a real cross file on disk and a CPU family name it recognises (aarch64, not arm64).
+case "$ABI" in
+  arm64-v8a) CPU=aarch64 ;;
+  x86_64)    CPU=x86_64 ;;
+esac
+write_cross() {
+  cat >"$WORK/cross-$ABI.txt" <<CROSS
+[binaries]
+c = '$CC'
+cpp = '$CXX'
+ar = '$AR'
+strip = '$STRIP'
+
+[host_machine]
+system = 'android'
+cpu_family = '$CPU'
+cpu = '$CPU'
+endian = 'little'
+CROSS
 }
 
-# --- imgview: exposes an image byte range as a file, so drivers work without a kernel loop device (our own C, native/)
-build_imgview() {
-  local src="$ROOT/native/imgview/imgview.c"
-  [ -f "$src" ] || return 1
-  "$CC" $CFLAGS -Wall -Wextra -I"$PREFIX/include/fuse3" "$src" -o "$WORK/imgview" -static -L"$PREFIX/lib" -lfuse3 -lpthread -ldl \
-    >"$WORK/imgview.log" 2>&1 || return 1
-  check_flags "$WORK/imgview" "usage" && install_lib "$WORK/imgview" libimgview.so
+build_fuse3() {
+  [ -f "$PREFIX/lib/libfuse3.a" ] && return 0
+  rm -rf "$WORK/libfuse"
+  git clone --depth 1 --branch fuse-3.16.2 https://github.com/libfuse/libfuse.git "$WORK/libfuse" >"$WORK/fuse3.log" 2>&1 || return 1
+  write_cross
+  ( cd "$WORK/libfuse" && meson setup build --cross-file "$WORK/cross-$ABI.txt" \
+      --prefix="$PREFIX" --libdir=lib --default-library=static --buildtype=release \
+      -Dexamples=false -Dutils=false \
+    && meson compile -C build \
+    && meson install -C build ) >>"$WORK/fuse3.log" 2>&1
 }
 
 # --- ntfs-3g (FUSE): flags checked: -o ro, windows_names
@@ -131,7 +149,11 @@ build_mkntfs() {
   check_flags "$WORK/ntfs-3g-mk/ntfsprogs/mkntfs" "label" && install_lib "$WORK/ntfs-3g-mk/ntfsprogs/mkntfs" libmkntfs.so
 }
 
-build_fuse3 || { echo "::warning::libfuse3 failed to build (see $WORK/fuse3.log); FUSE drivers skipped"; exit 0; }
+if ! build_fuse3; then
+  echo "::warning::libfuse3 failed to build; FUSE drivers skipped. Last lines of $WORK/fuse3.log:"
+  tail -n 60 "$WORK/fuse3.log" 2>/dev/null || true
+  exit 0
+fi
 for d in build_imgview build_ntfs3g build_mkntfs build_fuse2fs build_exfat build_hfsfuse build_apfsfuse; do
   $d || echo "::warning::$d failed (see $WORK/*.log); skipped"
 done

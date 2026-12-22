@@ -520,7 +520,11 @@ fun buildWindowsMedia(dir: File, sink: Sink, extraBytes: Long, opts: BootOptions
 
 /** Extracts an ISO with the bundled 7-Zip, reporting percent. Exit code 1 (warnings only) counts as success. */
 fun extractIso(bin: String, iso: File, out: File, cancel: () -> Boolean, progress: (Float) -> Unit) {
-    val pb = ProcessBuilder(bin, "x", "-y", "-bsp1", "-bso1", "-bse1", "-o" + out.absolutePath, iso.absolutePath).redirectErrorStream(true)
+    // Run through the root shell, as the Extract button does: started straight from the app process, 7-Zip was
+    // killed by SIGSYS (exit 159) on some phones. Output still streams back, so progress keeps working.
+    val cmd = listOf(bin, "x", "-y", "-bsp1", "-bso1", "-bse1", "-o" + out.absolutePath, iso.absolutePath)
+        .joinToString(" ") { q(it) }
+    val pb = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true)
     val p = try { pb.start() } catch (e: IOException) {
         throw IOException("7-Zip isn't bundled in this build, so ISO files can't be opened. Extract the ISO to a folder and choose the folder instead.")
     }
@@ -549,7 +553,8 @@ fun extractIso(bin: String, iso: File, out: File, cancel: () -> Boolean, progres
         val code = p.waitFor()
         if (code > 1) {
             val why = (if (problems.isNotEmpty()) problems else tail.toList()).joinToString(" | ")
-            throw IOException("7-Zip couldn't extract the ISO (exit $code): " + why.ifEmpty { "no output" })
+            val reason = if (code > 128) "stopped by signal ${code - 128}" else "exit $code"
+            throw IOException("7-Zip couldn't extract the ISO ($reason): " + why.ifEmpty { "no output" })
         }
     } finally { p.destroy() }
 }

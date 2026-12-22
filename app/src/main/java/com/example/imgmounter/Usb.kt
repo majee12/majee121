@@ -30,6 +30,8 @@ set_lun() {
   echo "" > "@1/file" 2>/dev/null
   echo @RO > "@1/ro" 2>/dev/null; echo @CD > "@1/cdrom" 2>/dev/null; echo 1 > "@1/removable" 2>/dev/null
   echo "@IMG" > "@1/file" 2>/dev/null
+  # Read-write only: skip the forced flush after every write. Faster; eject on the PC before disconnecting.
+  [ "@RO" = 0 ] && echo 1 > "@1/nofua" 2>/dev/null
   [ "@(cat "@1/file" 2>/dev/null)" = "@IMG" ]
 }
 
@@ -104,7 +106,7 @@ echo "ok:@M"
 private val DIAG = """
 echo "device: @(getprop ro.product.model), Android @(getprop ro.build.version.release), SELinux @(getenforce 2>&1)"
 echo "sys.usb.config=@(getprop sys.usb.config) state=@(getprop sys.usb.state) configfs=@(getprop sys.usb.configfs)"
-echo "udc: @(ls /sys/class/udc 2>&1) state: @(cat /sys/class/udc/*/state 2>&1)"
+echo "udc: @(ls /sys/class/udc 2>&1) state: @(cat /sys/class/udc/*/state 2>&1) link: @(cat /sys/class/udc/*/current_speed 2>&1)"
 echo "gadget dir: @G  UDC=@(cat @G/UDC 2>&1)"
 echo "functions: @(ls @G/functions 2>&1 | tr '\n' ' ')"
 echo "config links: @(ls @G/configs/*/ 2>&1 | tr '\n' ' ')"
