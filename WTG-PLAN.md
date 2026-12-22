@@ -5,7 +5,7 @@ Script: `scripts/wtg-install.sh`. Dry run by default (prints every command); `--
 ## What each step needs
 | Step | Tool | Status |
 |---|---|---|
-| 1 partition (GPT: EFI 300 MiB, MSR 16 MiB, NTFS rest) | sgdisk | scripted |
+| 1 partition (GPT: EFI 200 MiB, MSR 16 MiB, NTFS rest) | sgdisk | scripted |
 | 2 format | mkfs.vfat, mkntfs | scripted |
 | 3 apply edition | wimlib-imagex (reads .wim and .esd) | scripted |
 | 4 UEFI boot files | copy from the ISO | scripted |

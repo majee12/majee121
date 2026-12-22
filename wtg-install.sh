@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # wtg-install.sh: installs Windows onto a whole disk (USB drive or image file) so it boots on any UEFI PC.
 #
-#   Layout: GPT, 300 MiB EFI System | 16 MiB Microsoft reserved | rest NTFS (Windows)
+#   Layout: GPT, 200 MiB EFI System | 16 MiB Microsoft reserved | rest NTFS (Windows)
 #   Steps:  1 partition  2 format  3 apply image  4 boot files  5 BCD  6 portable-mode registry
 #
 # Usage:  wtg-install.sh --src DIR --target DEV_OR_FILE --index N [--label NAME] [--bcd-template FILE] [--yes]
@@ -12,6 +12,7 @@
 #   --yes          actually write. Without it the script only prints the plan (dry run).
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+[ -f "$SCRIPT_DIR/tools/env.sh" ] && . "$SCRIPT_DIR/tools/env.sh"
 
 SRC=""; TARGET=""; INDEX=""; LABEL="WINTOGO"; BCD_TPL=""; SIZE_GB=64; YES=0
 while [ $# -gt 0 ]; do
@@ -32,7 +33,7 @@ WIM="$SRC/sources/install.wim"; ESD="$SRC/sources/install.esd"
 [ -f "$WIM" ] || [ -f "$ESD" ] || { echo "no sources/install.wim or install.esd in $SRC" >&2; exit 1; }
 [ -f "$SRC/efi/boot/bootx64.efi" ] || { echo "no efi/boot/bootx64.efi in $SRC: this ISO has no UEFI boot" >&2; exit 1; }
 IMG="$WIM"; [ -f "$IMG" ] || IMG="$ESD"
-for t in sgdisk mkfs.vfat mkntfs wimlib-imagex; do
+for t in sgdisk mkfs.vfat mkntfs wimlib-imagex hivexsh; do
   command -v "$t" >/dev/null 2>&1 || { echo "missing tool: $t (bundle it, see build-drivers.sh)" >&2; exit 1; }
 done
 
@@ -63,7 +64,7 @@ trap cleanup EXIT
 
 # ---- 1. partition: GPT with ESP, MSR, and NTFS filling the rest
 run sgdisk --zap-all "$DISK"
-run sgdisk -n 1:2048:+300M -t 1:EF00 -c 1:EFI "$DISK"
+run sgdisk -n 1:2048:+200M -t 1:EF00 -c 1:EFI "$DISK"
 run sgdisk -n 2:0:+16M -t 2:0C01 -c 2:MSR "$DISK"
 run sgdisk -n 3:0:0 -t 3:0700 -c 3:"$LABEL" "$DISK"
 run partprobe "$DISK"
