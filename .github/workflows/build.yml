@@ -32,35 +32,34 @@ jobs:
             fi
           done
           exit 0
-      - name: Build 7-Zip for Android (the Linux binary is killed by the app sandbox, exit 159)
+      - name: Bundle UEFI:NTFS loader + exFAT driver (optional, exFAT flash target)
         run: |
           set +e
-          if ! git clone --depth 1 --branch 24.09 https://github.com/ip7z/7zip.git /tmp/7zsrc; then
-            echo "::warning::7-Zip source download failed: ISO unpacking will only work through Extract (root)"; exit 0
+          D=app/src/main/assets/uefi_ntfs; mkdir -p "$D" /tmp/uefi
+          dl() { curl -fsSL --retry 3 -o "$2" "$1"; }
+          asset() { curl -fsSL --retry 3 "https://api.github.com/repos/$1/releases/latest" | grep -o '"browser_download_url": *"[^"]*"' | cut -d'"' -f4 | grep -E "$2" | head -n 1; }
+          if ! { dl "https://github.com/pbatard/rufus/raw/master/res/uefi/uefi-ntfs.img" /tmp/uefi/loader.img && /tmp/7z-x64/7zz x -y -o"$D" /tmp/uefi/loader.img >/dev/null; }; then
+            echo "::warning::UEFI:NTFS loader could not be bundled (exFAT and NTFS flash targets will be unavailable)"; rm -rf "$D"; exit 0
           fi
-          B=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin
-          # Android only has timespec_get() from API 29, but the app supports API 24: supply it for older levels.
-          printf '%s\n' '#include <time.h>' '#if __ANDROID_API__ < 29' \
-            'static inline int timespec_get(struct timespec *ts, int base) { return clock_gettime(CLOCK_REALTIME, ts) == 0 ? base : 0; }' \
-            '#endif' > /tmp/android_compat.h
-          cd /tmp/7zsrc/CPP/7zip/Bundles/Alone2
-          for T in aarch64:arm64-v8a x86_64:x86_64; do
-            ABI=${T##*:}
-            if make -k -j4 -f makefile.gcc O=b/$ABI CC="$B/${T%%:*}-linux-android24-clang" \
-                 CXX="$B/${T%%:*}-linux-android24-clang++ -static-libstdc++ -include /tmp/android_compat.h" LIB2=-ldl CFLAGS_WARN_WALL=-w > /tmp/7z-$ABI.log 2>&1; then
-              mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/$ABI"
-              cp b/$ABI/7zz "$GITHUB_WORKSPACE/app/src/main/jniLibs/$ABI/lib7zz.so"
-              echo "Android 7-Zip built for $ABI"
-            else
-              echo "::warning::Android 7-Zip build failed for $ABI"; grep -m 30 -E "error:|undefined|Error " /tmp/7z-$ABI.log
-            fi
+          R=$(find "$D" -maxdepth 2 -ipath '*/efi/rufus' -type d | head -n 1)
+          if [ -z "$R" ]; then mkdir -p "$D/efi/rufus"; R="$D/efi/rufus"; fi
+          N=0
+          for A in x64 aa64 ia32 arm; do
+            U=$(asset pbatard/EfiFs "exfat_${A}\.efi$")
+            [ -n "$U" ] && dl "$U" "$R/exfat_${A}.efi" && N=$((N+1))
           done
+          if [ "$N" -eq 0 ]; then echo "::warning::exFAT UEFI driver could not be downloaded (exFAT flash target will be unavailable, NTFS still works)"; fi
           exit 0
-      - name: Use Wtg.kt for Windows To Go (drop the stale WinToGo.kt)
+      - name: Build bundled filesystem drivers (optional, FUSE fallbacks)
+        continue-on-error: true
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
         run: |
-          D=app/src/main/java/com/example/imgmounter
-          if [ ! -f "$D/Wtg.kt" ]; then echo "::error::$D/Wtg.kt is not in the repository"; exit 1; fi
-          rm -f "$D/WinToGo.kt"
+          sudo apt-get update -y
+          sudo apt-get install -y meson ninja-build autoconf automake libtool pkg-config scons cmake gettext
+          for ABI in arm64-v8a x86_64; do
+            bash scripts/build-drivers.sh "$ABI" || echo "::warning::driver build for $ABI failed"
+          done
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
