@@ -50,10 +50,12 @@ suspend fun formatImage(file: String, bytes: Long, fs: String, label: String): P
 }
 
 /**
- * Creates an image file of [bytes] and formats it. The space is reserved up front where the filesystem allows,
- * so a PC writing to the image over USB can't run the phone out of storage part way through a copy.
+ * Creates an image file of [bytes] and formats it. Like DriveDroid's blank images, every byte is written now
+ * (zeros, not a sparse file), so a PC writing to it over USB never needs new space on the phone.
  */
-suspend fun createImage(file: String, bytes: Long, fs: String, label: String): Pair<Boolean, String> {
+suspend fun createImage(
+    file: String, bytes: Long, fs: String, label: String, onProgress: (Float) -> Unit = {}
+): Pair<Boolean, String> {
     val f = q(file)
     val (_, ex) = Root.run("[ -e $f ] && echo exists")
     if (ex == "exists") return false to "A file with that name already exists"
@@ -64,11 +66,24 @@ suspend fun createImage(file: String, bytes: Long, fs: String, label: String): P
     if (free != null && bytes > free) {
         return false to "Not enough space: ${free / 1048576} MB free, ${bytes / 1048576} MB needed"
     }
-    // fallocate reserves real blocks without writing them. Where it isn't supported, fall back to a sparse file.
-    val r0 = q(realPath(file))
-    Root.run("fallocate -l $bytes $r0 2>/dev/null || truncate -s $bytes $f 2>/dev/null || dd if=/dev/zero of=$f bs=1048576 seek=${bytes / 1048576 - 1} count=1 2>/dev/null")
-    val (_, ok) = Root.run("[ -f $f ] && echo ok")
-    if (ok != "ok") return false to "Could not create the file (check the folder and root access)"
+    // Write in 64 MiB pieces so progress can be shown. Write to the real path to skip the /sdcard FUSE layer.
+    val real = q(realPath(file))
+    val mib = 1048576L
+    val chunk = 64 * mib
+    var done = 0L
+    onProgress(0f)
+    while (done < bytes) {
+        val count = (minOf(chunk, bytes - done) + mib - 1) / mib
+        val (code, out) = Root.run("dd if=/dev/zero of=$real bs=$mib seek=${done / mib} count=$count conv=notrunc 2>&1")
+        if (code != 0) {
+            Root.run("rm -f $real")
+            return false to "Writing the image failed: ${out.lines().firstOrNull().orEmpty()}"
+        }
+        done += count * mib
+        onProgress((done.toFloat() / bytes).coerceAtMost(1f))
+    }
+    // Trim to the exact size asked for, then make sure it's on storage before the PC sees it.
+    Root.run("truncate -s $bytes $real; sync")
     val r = formatImage(file, bytes, fs, label)
     if (!r.first) { Root.run("rm -f $f"); return r }
     return true to "Created ${disp(file)}"

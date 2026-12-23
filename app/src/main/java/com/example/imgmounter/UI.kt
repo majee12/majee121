@@ -190,7 +190,7 @@ fun App(resumeTick: Int = 0) {
                                 val r = when (mode) {
                                     1 -> formatExisting(file, fs, label)
                                     2 -> packFolder(src, file, label) { f -> p.label = "Packing folder"; p.fraction = f }
-                                    else -> createImage(file, bytes, fs, label)
+                                    else -> createImage(file, bytes, fs, label) { f -> p.label = "Writing image"; p.fraction = f }
                                 }
                                 if (r.first && mnt && fs != "raw") {
                                     val mt = when (fs) { "fat32" -> "vfat"; "ntfs" -> "ntfs3"; else -> fs }
