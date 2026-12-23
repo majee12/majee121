@@ -113,15 +113,13 @@ int main(int argc, char *argv[]) {
     img_fd = open(argv[2], writable ? O_RDWR : O_RDONLY);
     if (img_fd < 0) { perror("imgview: open image"); return 1; }
 
-    struct stat st;
-    if (fstat(img_fd, &st) != 0) { perror("imgview: stat"); return 1; }
-    if (off > st.st_size) { fprintf(stderr, "imgview: offset is past the end of the image\n"); return 1; }
+    /* lseek, not fstat: st_size is 0 for block devices. All I/O uses pread/pwrite, so the file position is unused. */
+    off_t size = lseek(img_fd, 0, SEEK_END);
+    if (size < 0) { perror("imgview: size"); return 1; }
+    if (off >= size) { fprintf(stderr, "imgview: offset is past the end of the image\n"); return 1; }
     base_off = (off_t)off;
-    part_len = (len == 0) ? (st.st_size - base_off) : (off_t)len;
-    if (part_len <= 0 || base_off + part_len > st.st_size) {
-        fprintf(stderr, "imgview: length runs past the end of the image\n");
-        return 1;
-    }
+    if (len > size - base_off) { fprintf(stderr, "imgview: length runs past the end of the image\n"); return 1; }
+    part_len = (len == 0) ? (size - base_off) : (off_t)len;
 
     /* fuse_main gets: program name, mountpoint, options. It daemonises unless -f is given. */
     char *fargv[] = { argv[0], argv[5], "-o", writable ? "fsname=imgview" : "ro,fsname=imgview", NULL };

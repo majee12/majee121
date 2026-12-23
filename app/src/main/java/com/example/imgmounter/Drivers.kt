@@ -36,9 +36,10 @@ object Drivers {
 
     fun byFs(fs: String): FsDriver? = all.firstOrNull { it.fs == fs }
 
-    /** The first filesystem in [types] that has a bundled driver present in the app. */
-    fun forTypes(types: List<String>): FsDriver? =
-        types.mapNotNull { byFs(it) }.firstOrNull { nativeDir.isNotEmpty() && File(nativeDir, it.libName).exists() }
+    /** Every bundled driver matching [types], in order. The kernel calls NTFS "ntfs3"; the driver entry is "ntfs". */
+    fun forTypes(types: List<String>): List<FsDriver> =
+        types.mapNotNull { byFs(if (it == "ntfs3") "ntfs" else it) }.distinct()
+            .filter { nativeDir.isNotEmpty() && File(nativeDir, it.libName).exists() }
 
     /** Which drivers this build actually contains, for the Diagnostics line. */
     fun bundled(): List<String> = all.filter { nativeDir.isNotEmpty() && File(nativeDir, it.libName).exists() }.map { it.title }

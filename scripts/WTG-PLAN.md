@@ -8,9 +8,9 @@ Script: `scripts/wtg-install.sh`. Dry run by default (prints every command); `--
 | 1 partition (GPT: EFI 200 MiB, MSR 16 MiB, NTFS rest) | sgdisk | scripted |
 | 2 format | mkfs.vfat, mkntfs | scripted |
 | 3 apply edition | wimlib-imagex (reads .wim and .esd) | scripted |
-| 4 UEFI boot files | copy from the ISO | scripted |
+| 4 UEFI boot files | copy from the applied Windows | scripted |
 | 5 BCD | hivexsh + a reference BCD | **not verified**; refuses to run without bcd-retarget.hsh |
-| 6 portable mode | hivexsh | syntax unverified |
+| 6 portable mode | hivexregedit | not tested on a real hive |
 
 ## Test ladder (do these in order, stop at the first failure)
 1. Dry run on a folder with `sources/install.wim` and `efi/boot/bootx64.efi`. Read the plan.

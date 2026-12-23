@@ -154,9 +154,21 @@ suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs:
     val imgview = "${Drivers.nativeDir}/${Drivers.IMGVIEW_LIB}"
     // Bundled FUSE driver, tried only after the kernel attempts. Source is the loop device if one was attached,
     // otherwise an imgview file that exposes the same byte range.
-    val userspace = Drivers.forTypes(types.split(" "))?.let { d ->
+    val drivers = Drivers.forTypes(types.split(" "))
+    val attempts = drivers.joinToString("\n") { d ->
         val bin = "${Drivers.nativeDir}/${d.libName}"
         """
+        ${q(bin)} ${d.args(ro)} "@SRC" ${q(mp)} >/dev/null 2>&1
+        sleep 1
+        if grep -q ' ${mp} ' /proc/mounts; then
+          ${binds}
+          echo "Mounted with the bundled ${d.title} driver at ${disp(mp)}"
+          exit 0
+        fi
+        LAST="the bundled ${d.title} driver could not mount it"
+        """.trimIndent().replace("@", "$")
+    }
+    val userspace = if (drivers.isEmpty()) "" else """
         if [ -c /dev/fuse ]; then
           SRC=""
           if [ "@LOOPED" = 1 ]; then
@@ -165,24 +177,17 @@ suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs:
             mkdir -p ${q(view)}
             ${q(imgview)} ${if (ro) "ro" else "rw"} ${q(real)} $offset $length ${q(view)} >/dev/null 2>&1
             sleep 1
-            SRC=${q(view)}/disk
+            [ -e ${q("$view/disk")} ] && SRC=${q("$view/disk")}
           fi
           if [ -n "@SRC" ]; then
-            ${q(bin)} ${d.args(ro)} "@SRC" ${q(mp)} >/dev/null 2>&1
-            sleep 1
-            if grep -q ' ${mp} ' /proc/mounts; then
-              ${binds}
-              echo "Mounted with the bundled ${d.title} driver at ${disp(mp)}"
-              exit 0
-            fi
+{{ATTEMPTS}}
           fi
-          LAST="the bundled ${d.title} driver could not mount it"
           umount ${q(view)} 2>/dev/null
+          rmdir ${q(view)} 2>/dev/null
         else
           LAST="this phone has no FUSE device (/dev/fuse)"
         fi
-        """.trimIndent().replace("@", "$")
-    } ?: ""
+    """.trimIndent().replace("@", "$").replace("{{ATTEMPTS}}", attempts)
     // Written with '@' for shell '$' so Kotlin doesn't read them as templates. Plain double quotes inside raw strings.
     val script = """
         DEV=@(losetup -f 2>/dev/null)

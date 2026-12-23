@@ -33,7 +33,7 @@ WIM="$SRC/sources/install.wim"; ESD="$SRC/sources/install.esd"
 [ -f "$WIM" ] || [ -f "$ESD" ] || { echo "no sources/install.wim or install.esd in $SRC" >&2; exit 1; }
 [ -f "$SRC/efi/boot/bootx64.efi" ] || { echo "no efi/boot/bootx64.efi in $SRC: this ISO has no UEFI boot" >&2; exit 1; }
 IMG="$WIM"; [ -f "$IMG" ] || IMG="$ESD"
-for t in sgdisk mkfs.vfat mkntfs wimlib-imagex hivexsh; do
+for t in sgdisk mkfs.vfat mkntfs wimlib-imagex hivexsh hivexregedit; do
   command -v "$t" >/dev/null 2>&1 || { echo "missing tool: $t (bundle it, see build-drivers.sh)" >&2; exit 1; }
 done
 
@@ -49,9 +49,12 @@ run() { # every disk-changing command goes through here
 # ---- target: a whole disk, or a file we create and attach as a loop device
 if [ -b "$TARGET" ]; then
   DISK="$TARGET"
+  case "$(lsblk -dno TYPE "$DISK")" in disk|loop) ;; *) echo "$DISK is not a whole disk" >&2; exit 1 ;; esac
+  if lsblk -nro MOUNTPOINT "$DISK" | grep -q .; then echo "$DISK is in use (mounted or swap)" >&2; exit 1; fi
 else
+  case "$TARGET" in /dev/*) echo "$TARGET is not a block device" >&2; exit 1 ;; esac
   echo "+ create image $TARGET (${SIZE_GB} GB, sparse)"
-  [ "$YES" -eq 1 ] && { truncate -s "${SIZE_GB}G" "$TARGET"; LOOP=$(losetup -f --show "$TARGET"); }
+  [ "$YES" -eq 1 ] && { truncate -s "${SIZE_GB}G" "$TARGET"; LOOP=$(losetup -fP --show "$TARGET"); }
   DISK="${LOOP:-$TARGET}"
 fi
 
@@ -75,17 +78,17 @@ ESP_DEV=$(P 1); WIN_DEV=$(P 3)
 run mkfs.vfat -F 32 -n WTG_EFI "$ESP_DEV"
 run mkntfs -F -Q -L "$LABEL" "$WIN_DEV"
 
-# ---- 3. apply the chosen Windows edition straight into the NTFS partition
+# ---- 3. apply to the unmounted partition: wimlib's NTFS mode keeps ACLs, short names and reparse points
+run wimlib-imagex apply "$IMG" "$INDEX" "$WIN_DEV"
 run mkdir -p "$MNT_WIN" "$MNT_ESP"
 run mount -t ntfs3 "$WIN_DEV" "$MNT_WIN"
-run wimlib-imagex apply "$IMG" "$INDEX" "$MNT_WIN"
 
-# ---- 4. UEFI boot files on the EFI partition
+# ---- 4. UEFI boot files, taken from the applied Windows (the ISO has no bootmgfw.efi)
 run mount -t vfat "$ESP_DEV" "$MNT_ESP"
 run mkdir -p "$MNT_ESP/EFI/Boot" "$MNT_ESP/EFI/Microsoft/Boot"
-run cp "$SRC/efi/boot/bootx64.efi" "$MNT_ESP/EFI/Boot/bootx64.efi"
-run cp "$SRC/efi/microsoft/boot/"*.efi "$MNT_ESP/EFI/Microsoft/Boot/" 2>/dev/null || true
-run cp -r "$SRC/efi/microsoft/boot/fonts" "$MNT_ESP/EFI/Microsoft/Boot/" 2>/dev/null || true
+run cp "$MNT_WIN/Windows/Boot/EFI/bootmgfw.efi" "$MNT_ESP/EFI/Boot/bootx64.efi"
+run cp "$MNT_WIN/Windows/Boot/EFI/bootmgfw.efi" "$MNT_ESP/EFI/Microsoft/Boot/bootmgfw.efi"
+run cp -r "$MNT_WIN/Windows/Boot/Fonts" "$MNT_ESP/EFI/Microsoft/Boot/Fonts"
 
 # ---- 5. boot configuration: the BCD must point at the NTFS partition
 #      A BCD from a known-good Windows To Go drive is the safe starting point. Editing it is the riskiest step;
@@ -99,9 +102,9 @@ else
 fi
 
 # ---- 6. portable mode: Windows treats the drive as removable, and doesn't keep state on the host
-run mkdir -p "$MNT_WIN/Windows/System32/config"
-[ -f "$SCRIPT_DIR/portable-registry.hsh" ] || { echo "portable-registry.hsh is missing" >&2; exit 1; }
-run hivexsh -w -f "$SCRIPT_DIR/portable-registry.hsh" "$MNT_WIN/Windows/System32/config/SYSTEM"
+# hivexregedit --merge changes only the named value. (hivexsh "setval" would delete every other value in the key.)
+[ -f "$SCRIPT_DIR/portable-registry.reg" ] || { echo "portable-registry.reg is missing" >&2; exit 1; }
+run hivexregedit --merge --prefix 'HKEY_LOCAL_MACHINE\SYSTEM' "$MNT_WIN/Windows/System32/config/SYSTEM" "$SCRIPT_DIR/portable-registry.reg"
 
 run sync
-echo "done. Disk: $DISK  (dry run: nothing was written; add --yes to write)"
+if [ "$YES" -eq 1 ]; then echo "done. Disk: $DISK"; else echo "dry run: nothing was written; add --yes to write"; fi
