@@ -56,7 +56,7 @@ jobs:
           ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y meson ninja-build autoconf automake libtool pkg-config scons cmake gettext
+          sudo apt-get install -y meson ninja-build autoconf automake libtool pkg-config scons cmake gettext libgcrypt20-dev
           for ABI in arm64-v8a x86_64; do
             bash scripts/build-drivers.sh "$ABI" || echo "::warning::driver build for $ABI failed"
           done
