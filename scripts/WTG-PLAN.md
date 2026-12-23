@@ -9,7 +9,7 @@ Script: `scripts/wtg-install.sh`. Dry run by default (prints every command); `--
 | 2 format | mkfs.vfat, mkntfs | scripted |
 | 3 apply edition | wimlib-imagex (reads .wim and .esd) | scripted |
 | 4 UEFI boot files | copy from the applied Windows | scripted |
-| 5 BCD | hivexsh + a reference BCD | **not verified**; refuses to run without bcd-retarget.hsh |
+| 5 BCD | bcd-retarget.py + a reference BCD | logic tested on made-up data only; not on a real BCD |
 | 6 portable mode | hivexregedit | not tested on a real hive |
 
 ## Test ladder (do these in order, stop at the first failure)

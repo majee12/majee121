@@ -11,8 +11,8 @@
 #         scripts/tools/build-wtg-tools.sh --check       (verify only)
 set -uo pipefail
 
-PKGS="gdisk dosfstools wimtools libhivex-bin libwin-hivex-perl ntfs-3g parted util-linux"
-declare -A TOOL_PKG=( [sgdisk]=gdisk [mkfs.vfat]=dosfstools [wimlib-imagex]=wimtools [hivexsh]=libhivex-bin [hivexregedit]=libwin-hivex-perl [mkntfs]=ntfs-3g )
+PKGS="gdisk dosfstools wimtools libhivex-bin libwin-hivex-perl python3 ntfs-3g parted util-linux"
+declare -A TOOL_PKG=( [sgdisk]=gdisk [mkfs.vfat]=dosfstools [wimlib-imagex]=wimtools [hivexsh]=libhivex-bin [hivexregedit]=libwin-hivex-perl [python3]=python3 [mkntfs]=ntfs-3g )
 
 if [ "${1:-}" != "--check" ]; then
   [ "$(id -u)" -eq 0 ] || { echo "run with sudo to install packages"; exit 1; }
@@ -21,7 +21,7 @@ if [ "${1:-}" != "--check" ]; then
 fi
 
 missing=0
-for t in sgdisk mkfs.vfat wimlib-imagex hivexsh hivexregedit mkntfs; do
+for t in sgdisk mkfs.vfat wimlib-imagex hivexsh hivexregedit python3 mkntfs; do
   if p=$(command -v "$t"); then
     v=$("$t" --version 2>&1 | head -n 1 | cut -c1-70)
     [ -n "$v" ] || v="(no version output)"

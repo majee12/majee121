@@ -33,7 +33,7 @@ WIM="$SRC/sources/install.wim"; ESD="$SRC/sources/install.esd"
 [ -f "$WIM" ] || [ -f "$ESD" ] || { echo "no sources/install.wim or install.esd in $SRC" >&2; exit 1; }
 [ -f "$SRC/efi/boot/bootx64.efi" ] || { echo "no efi/boot/bootx64.efi in $SRC: this ISO has no UEFI boot" >&2; exit 1; }
 IMG="$WIM"; [ -f "$IMG" ] || IMG="$ESD"
-for t in sgdisk mkfs.vfat mkntfs wimlib-imagex hivexsh hivexregedit; do
+for t in sgdisk mkfs.vfat mkntfs wimlib-imagex hivexregedit python3; do
   command -v "$t" >/dev/null 2>&1 || { echo "missing tool: $t (bundle it, see build-drivers.sh)" >&2; exit 1; }
 done
 
@@ -94,9 +94,9 @@ run cp -r "$MNT_WIN/Windows/Boot/Fonts" "$MNT_ESP/EFI/Microsoft/Boot/Fonts"
 #      A BCD from a known-good Windows To Go drive is the safe starting point. Editing it is the riskiest step;
 #      see the test plan. The template's device entries are rewritten to this drive's Windows partition.
 if [ -n "$BCD_TPL" ]; then
-  [ -f "$SCRIPT_DIR/bcd-retarget.hsh" ] || { echo "bcd-retarget.hsh is missing: refusing to write an unverified BCD" >&2; exit 1; }
+  [ -f "$SCRIPT_DIR/bcd-retarget.py" ] || { echo "bcd-retarget.py is missing: refusing to write an unverified BCD" >&2; exit 1; }
   run cp "$BCD_TPL" "$MNT_ESP/EFI/Microsoft/Boot/BCD"
-  run hivexsh -w -f "$SCRIPT_DIR/bcd-retarget.hsh" "$MNT_ESP/EFI/Microsoft/Boot/BCD"
+  run python3 "$SCRIPT_DIR/bcd-retarget.py" "$MNT_ESP/EFI/Microsoft/Boot/BCD" "$DISK"
 else
   echo "! no --bcd-template given: the drive will NOT boot until a BCD is provided (step 5 skipped)" >&2
 fi
