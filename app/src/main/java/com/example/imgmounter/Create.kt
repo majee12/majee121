@@ -49,12 +49,24 @@ suspend fun formatImage(file: String, bytes: Long, fs: String, label: String): P
     return true to "Formatted ${disp(file)}"
 }
 
-/** Creates a sparse image file of [bytes] and formats it. */
+/**
+ * Creates an image file of [bytes] and formats it. The space is reserved up front where the filesystem allows,
+ * so a PC writing to the image over USB can't run the phone out of storage part way through a copy.
+ */
 suspend fun createImage(file: String, bytes: Long, fs: String, label: String): Pair<Boolean, String> {
     val f = q(file)
     val (_, ex) = Root.run("[ -e $f ] && echo exists")
     if (ex == "exists") return false to "A file with that name already exists"
-    Root.run("truncate -s $bytes $f 2>/dev/null || dd if=/dev/zero of=$f bs=1048576 seek=${bytes / 1048576 - 1} count=1 2>/dev/null")
+    // Free blocks and block size of the real storage behind the folder. If unreadable, skip the check.
+    val dir = q(realPath(file).substringBeforeLast('/'))
+    val (_, st) = Root.run("stat -f -c '%a %S' $dir 2>/dev/null")
+    val free = st.trim().split(" ").mapNotNull { it.toLongOrNull() }.takeIf { it.size == 2 }?.let { it[0] * it[1] }
+    if (free != null && bytes > free) {
+        return false to "Not enough space: ${free / 1048576} MB free, ${bytes / 1048576} MB needed"
+    }
+    // fallocate reserves real blocks without writing them. Where it isn't supported, fall back to a sparse file.
+    val r0 = q(realPath(file))
+    Root.run("fallocate -l $bytes $r0 2>/dev/null || truncate -s $bytes $f 2>/dev/null || dd if=/dev/zero of=$f bs=1048576 seek=${bytes / 1048576 - 1} count=1 2>/dev/null")
     val (_, ok) = Root.run("[ -f $f ] && echo ok")
     if (ok != "ok") return false to "Could not create the file (check the folder and root access)"
     val r = formatImage(file, bytes, fs, label)

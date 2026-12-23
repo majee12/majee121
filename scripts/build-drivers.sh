@@ -18,7 +18,8 @@ NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
 API=24
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/app/src/main/jniLibs/$ABI"
-WORK="${WORK:-$ROOT/build-drivers}"
+# One folder per ABI: shared source trees would reuse the other architecture's objects and overwrite its logs.
+WORK="${WORK:-$ROOT/build-drivers}/$ABI"
 JOBS="$(nproc 2>/dev/null || echo 2)"
 
 case "$ABI" in
@@ -161,7 +162,7 @@ build_fuse3() {
 build_imgview() {
   local src="$ROOT/native/imgview/imgview.c"
   [ -f "$src" ] || return 1
-  "$CC" $CFLAGS -Wall -Wextra -I"$PREFIX/include/fuse3" "$src" -o "$WORK/imgview" -static -L"$PREFIX/lib" -lfuse3 -lpthread -ldl \
+  "$CC" $CFLAGS -Wall -Wextra -I"$PREFIX/include" -I"$PREFIX/include/fuse3" "$src" -o "$WORK/imgview" -static -L"$PREFIX/lib" -lfuse3 -lpthread -ldl \
     >"$WORK/imgview.log" 2>&1 || return 1
   check_flags "$WORK/imgview" "usage" && install_lib "$WORK/imgview" libimgview.so
 }
@@ -170,7 +171,7 @@ build_imgview() {
 build_ntfs3g() {
   fetch https://github.com/tuxera/ntfs-3g.git 2022.10.3 "$WORK/ntfs-3g" || return 1
   ( cd "$WORK/ntfs-3g" && ./autogen.sh && ./configure --host="$TRIPLE" --prefix="$PREFIX" \
-      --disable-shared --enable-static --disable-ntfsprogs --disable-plugins --with-fuse=external \
+      --disable-shared --enable-static --disable-ntfsprogs --disable-plugins --with-fuse=internal \
       CPPFLAGS="-I$PREFIX/include/fuse3" LDFLAGS="-L$PREFIX/lib" \
     && make -j"$JOBS" && make -C src ntfs-3g ) >"$WORK/ntfs3g.log" 2>&1 || return 1
   check_flags "$WORK/ntfs-3g/src/ntfs-3g" "windows_names" && install_lib "$WORK/ntfs-3g/src/ntfs-3g" libntfs3g.so
@@ -180,7 +181,7 @@ build_ntfs3g() {
 build_fuse2fs() {
   fetch https://github.com/tytso/e2fsprogs.git v1.47.1 "$WORK/e2fsprogs" || return 1
   ( cd "$WORK/e2fsprogs" && mkdir -p build && cd build && ../configure --host="$TRIPLE" --enable-fuse2fs \
-      --disable-shared --enable-static --disable-uuidd --disable-defrag --disable-fsck --disable-libblkid \
+      --disable-shared --enable-static --disable-uuidd --disable-defrag --disable-fsck \
       CPPFLAGS="-I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" \
     && make -j"$JOBS" && make -C misc fuse2fs ) >"$WORK/fuse2fs.log" 2>&1 || return 1
   check_flags "$WORK/e2fsprogs/build/misc/fuse2fs" "-o" && install_lib "$WORK/e2fsprogs/build/misc/fuse2fs" libfuse2fs.so
@@ -189,23 +190,28 @@ build_fuse2fs() {
 # --- exFAT (relan/exfat, FUSE): flags checked: -o ro
 build_exfat() {
   fetch https://github.com/relan/exfat.git v1.4.0 "$WORK/exfat" || return 1
-  ( cd "$WORK/exfat" && scons CC="$CC" CFLAGS="-I$PREFIX/include/fuse3" LINKFLAGS="-static -L$PREFIX/lib -lfuse3 -lpthread" \
-      >"$WORK/exfat.log" 2>&1 ) || return 1
-  check_flags "$WORK/exfat/dump/mount.exfat-fuse" "-o" && install_lib "$WORK/exfat/dump/mount.exfat-fuse" libexfatfuse.so
+  ( cd "$WORK/exfat" && autoreconf -fi && PKG_CONFIG=pkg-config ./configure --host="$TRIPLE" \
+      CPPFLAGS="-I$PREFIX/include" LDFLAGS="-static -L$PREFIX/lib" LIBS="-lpthread -ldl" \
+    && make -j"$JOBS" ) >"$WORK/exfat.log" 2>&1 || return 1
+  check_flags "$WORK/exfat/fuse/mount.exfat-fuse" "-o" && install_lib "$WORK/exfat/fuse/mount.exfat-fuse" libexfatfuse.so
 }
 
 # --- HFS+ (hfsfuse) and APFS (apfs-fuse): built best-effort; both are read-only projects.
 build_hfsfuse() {
   fetch https://github.com/0x09/hfsfuse.git master "$WORK/hfsfuse" || return 1
-  ( cd "$WORK/hfsfuse" && make CC="$CC" CFLAGS="$CFLAGS -I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" ) >"$WORK/hfsfuse.log" 2>&1 || return 1
+  # Flags go in the environment: on make's command line they would replace the Makefile's own additions.
+  ( cd "$WORK/hfsfuse" && make version \
+    && CFLAGS="$CFLAGS -I$PREFIX/include" LDFLAGS="-static -L$PREFIX/lib" LDLIBS="-lpthread -ldl" \
+       make CC="$CC" AR="$AR" RANLIB="$RANLIB" HAVE_FUSE3=yes hfsfuse ) >"$WORK/hfsfuse.log" 2>&1 || return 1
   check_flags "$WORK/hfsfuse/hfsfuse" "-o" && install_lib "$WORK/hfsfuse/hfsfuse" libhfsfuse.so
 }
 build_apfsfuse() {
   fetch https://github.com/sgan81/apfs-fuse.git master "$WORK/apfs-fuse" || return 1
+  git -C "$WORK/apfs-fuse" submodule update --init --depth 1 >"$WORK/apfs.log" 2>&1 || return 1
   ( cd "$WORK/apfs-fuse" && rm -rf build && mkdir build && cd build && cmake .. \
       -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API" \
-      -DCMAKE_EXE_LINKER_FLAGS="-static -L$PREFIX/lib" -DCMAKE_PREFIX_PATH="$PREFIX" \
-    && make -j"$JOBS" ) >"$WORK/apfs.log" 2>&1 || return 1
+      -DCMAKE_EXE_LINKER_FLAGS="-static -L$PREFIX/lib" -DCMAKE_PREFIX_PATH="$PREFIX" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    && make -j"$JOBS" ) >>"$WORK/apfs.log" 2>&1 || return 1
   local bin; bin="$(find "$WORK/apfs-fuse/build" -maxdepth 1 -name apfs-fuse -type f | head -1)"
   [ -n "$bin" ] && check_flags "$bin" "-o" && install_lib "$bin" libapfsfuse.so
 }
