@@ -155,6 +155,15 @@ build_fuse3() {
     && meson install -C build ) >>"$WORK/fuse3.log" 2>&1
 }
 
+# --- imgview: exposes an image byte range as a file, so drivers work without a kernel loop device (our own C, native/)
+build_imgview() {
+  local src="$ROOT/native/imgview/imgview.c"
+  [ -f "$src" ] || return 1
+  "$CC" $CFLAGS -Wall -Wextra -I"$PREFIX/include/fuse3" "$src" -o "$WORK/imgview" -static -L"$PREFIX/lib" -lfuse3 -lpthread -ldl \
+    >"$WORK/imgview.log" 2>&1 || return 1
+  check_flags "$WORK/imgview" "usage" && install_lib "$WORK/imgview" libimgview.so
+}
+
 # --- ntfs-3g (FUSE): flags checked: -o ro, windows_names
 build_ntfs3g() {
   fetch https://github.com/tuxera/ntfs-3g.git 2022.10.3 "$WORK/ntfs-3g" || return 1
