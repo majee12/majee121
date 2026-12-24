@@ -207,7 +207,14 @@ fun FlashScreen() {
                 }
             }
         }
-        if (running) ProgressCard(phase, frac, Modifier.padding(horizontal = 0.dp), onCancel = { job?.cancel() })
+        if (running) {
+            // The title follows the current phase: unpacking the ISO is extraction, writing Windows is installation.
+            val unpacks = win && winIso.isNotBlank()
+            val steps = if (unpacks) listOf("Prepare", "Extract ISO", "Write drive") else listOf("Prepare", "Write drive")
+            val step = when { phase == "Preparing" -> 0; phase == "Unpacking ISO" -> 1; else -> steps.lastIndex }
+            val title = when { phase == "Preparing" -> "Preparing…"; phase == "Unpacking ISO" -> "Extracting…"; win -> "Installing…"; else -> "Writing image…" }
+            OperationScreen(title, steps, step, phase, frac, onCancel = { job?.cancel() })
+        }
         else if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium, color = if (status.startsWith("Failed")) cs.error else cs.onSurface, modifier = Modifier.padding(horizontal = 8.dp))
         Button(
             onClick = { if (toUsb) confirm = true else start() },

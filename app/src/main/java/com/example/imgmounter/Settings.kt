@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.dp
 object Prefs {
     private var store: SharedPreferences? = null
     var theme by mutableStateOf("system")   // system, light, dark
-    var dynamicColor by mutableStateOf(true)
+    var dynamicColor by mutableStateOf(false)
     var black by mutableStateOf(false)
     var showHidden by mutableStateOf(true)
     var foldersFirst by mutableStateOf(true)
@@ -27,7 +27,7 @@ object Prefs {
         val p = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
         store = p
         theme = p.getString("theme", "system") ?: "system"
-        dynamicColor = p.getBoolean("dynamic", true)
+        dynamicColor = p.getBoolean("dynamic", false)
         black = p.getBoolean("black", false)
         showHidden = p.getBoolean("hidden", true)
         foldersFirst = p.getBoolean("folders_first", true)
