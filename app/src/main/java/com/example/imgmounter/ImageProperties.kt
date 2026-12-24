@@ -91,7 +91,7 @@ fun ImageProperties(start: String, onClose: () -> Unit, doJob: (suspend () -> St
                     Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 12.dp)) {
                         Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             listOf("Partitions", "Properties").forEachIndexed { i, t ->
-                                FilterChip(page == i, { page = i }, { Text(t) }, Modifier.padding(end = 6.dp))
+                                PopChip(page == i, { page = i }, { Text(t) }, Modifier.padding(end = 6.dp))
                             }
                             Spacer(Modifier.weight(1f))
                             TextButton({ tick++ }) { Text("Refresh") }
@@ -173,7 +173,7 @@ fun ImageProperties(start: String, onClose: () -> Unit, doJob: (suspend () -> St
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Everything on ${if (whole) "this image" else "this partition"} will be erased. This can't be undone.", color = cs.error)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("exfat", "fat32", "ntfs", "ext4", "f2fs").forEach { FilterChip(fs == it, { fs = it }, { Text(it) }) }
+                        listOf("exfat", "fat32", "ntfs", "ext4", "f2fs").forEach { PopChip(fs == it, { fs = it }, { Text(it) }) }
                     }
                     OutlinedTextField(label, { label = it }, singleLine = true, label = { Text("Label") })
                 }

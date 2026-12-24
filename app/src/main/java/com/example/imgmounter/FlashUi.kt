@@ -111,9 +111,9 @@ fun FlashScreen() {
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(!win, { win = false; wtg = false }, { Text("Disk image") })
-            FilterChip(win && !wtg, { win = true; wtg = false }, { Text("Bootable ISO (UEFI)") })
-            FilterChip(win && wtg, { win = true; wtg = true }, { Text("Windows To Go") })
+            PopChip(!win, { win = false; wtg = false }, { Text("Disk image") })
+            PopChip(win && !wtg, { win = true; wtg = false }, { Text("Bootable ISO (UEFI)") })
+            PopChip(win && wtg, { win = true; wtg = true }, { Text("Windows To Go") })
         }
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -155,23 +155,23 @@ fun FlashScreen() {
                 }
                 Text("Partition scheme", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(gpt, { gpt = true }, { Text("GPT") })
-                    FilterChip(!gpt, { gpt = false }, { Text("MBR") })
+                    PopChip(gpt, { gpt = true }, { Text("GPT") })
+                    PopChip(!gpt, { gpt = false }, { Text("MBR") })
                 }
                 Text("Target system", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 Text("UEFI (non-CSM)", style = MaterialTheme.typography.bodyLarge)
                 Text("Legacy BIOS boot needs boot code that isn't included. For hybrid Linux ISOs that must boot on BIOS PCs, use Disk image mode.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 Text("File system", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(fs == "fat32", { fs = "fat32" }, { Text("FAT32") })
-                    FilterChip(fs == "exfat", { fs = "exfat" }, { Text("exFAT") })
-                    FilterChip(fs == "ntfs", { fs = "ntfs" }, { Text("NTFS") })
+                    PopChip(fs == "fat32", { fs = "fat32" }, { Text("FAT32") })
+                    PopChip(fs == "exfat", { fs = "exfat" }, { Text("exFAT") })
+                    PopChip(fs == "ntfs", { fs = "ntfs" }, { Text("NTFS") })
                 }
                 Text(when (fs) { "exfat" -> "exFAT has no 4 GB file limit, so install.wim stays in one piece. UEFI can't read exFAT natively, so the drive gets a second 34 MB FAT32 loader partition with an exFAT driver (UEFI:NTFS style). Secure Boot must be off."; "ntfs" -> "NTFS written by the app itself (cluster size up to 4 KB), no 4 GB limit. UEFI needs a driver, so the drive gets a second 34 MB FAT32 loader partition (UEFI:NTFS). Secure Boot must be off. Experimental: run chkdsk on the result."; else -> "FAT32 is what UEFI firmware reads natively. Files over 4 GB (install.wim) are split automatically." }, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 Text("Cluster size", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(0 to "Default", 4096 to "4 KB", 8192 to "8 KB", 16384 to "16 KB", 32768 to "32 KB").forEach { (v, label) ->
-                        FilterChip(cluster == v, { cluster = v }, { Text(label) })
+                        PopChip(cluster == v, { cluster = v }, { Text(label) })
                     }
                 }
                 OutlinedTextField(vlabel, { vlabel = it.take(11) }, label = { Text("Volume label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -183,8 +183,8 @@ fun FlashScreen() {
                     Badge(Ic.Usb, Hue.Blue); Spacer(Modifier.width(14.dp)); Text("Write to", style = MaterialTheme.typography.titleMedium)
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(toUsb, { toUsb = true }, { Text("USB drive (OTG)") })
-                    FilterChip(!toUsb, { toUsb = false }, { Text("Virtual image file") })
+                    PopChip(toUsb, { toUsb = true }, { Text("USB drive (OTG)") })
+                    PopChip(!toUsb, { toUsb = false }, { Text("Virtual image file") })
                 }
                 if (toUsb) {
                     if (drives.isEmpty()) Text("No USB drive found. Connect it through an OTG adapter, then tap Refresh.", style = MaterialTheme.typography.bodyMedium)
@@ -219,7 +219,7 @@ fun FlashScreen() {
         Button(
             onClick = { if (toUsb) confirm = true else start() },
             enabled = !running && activeSource.isNotBlank() && (!toUsb || drives.isNotEmpty()) && (toUsb || name.isNotBlank()),
-            modifier = Modifier.fillMaxWidth().height(56.dp)
+            modifier = Modifier.fillMaxWidth().height(56.dp).pop()
         ) { Text(if (toUsb) "Write to drive" else "Create virtual drive") }
         Text(
             "Windows To Go applies Windows on the PC at first boot because DISM and bcdboot only run on Windows. Install macOS .app bundles need Apple's createinstallmedia, which only runs on a Mac. Use BaseSystem.dmg from inside the app instead.",

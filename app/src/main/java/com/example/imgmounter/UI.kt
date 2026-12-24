@@ -80,11 +80,8 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
             }
             MaterialTheme(
-                colorScheme = cs,
-                shapes = Shapes(
-                    small = RoundedCornerShape(12.dp), medium = RoundedCornerShape(20.dp),
-                    large = RoundedCornerShape(28.dp), extraLarge = RoundedCornerShape(36.dp)
-                )
+                shapes = AppShapes,
+                colorScheme = cs
             ) { App(resumes.intValue) }
         }
     }
@@ -183,7 +180,7 @@ fun App(resumeTick: Int = 0) {
             TopAppBar(
                 title = { Text(titles[tab], fontWeight = FontWeight.SemiBold) },
                 navigationIcon = { if (!wide) Box(Modifier.padding(horizontal = 12.dp)) { TitleTile(icons[tab]) } },
-                actions = { TextButton({ settings = true }) { Text("Settings") } },
+                actions = { FilledTonalButton({ settings = true }, Modifier.padding(end = 12.dp).pop()) { Text("Settings", fontWeight = FontWeight.Bold) } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = cs.surface)
             )
         },
@@ -573,7 +570,7 @@ fun MountDialog(
                         Spacer(Modifier.width(10.dp)); Text("Reading partition table…")
                     }
                 } else {
-                    FilterChip(sel == -1, { sel = -1 }, { Text(if (ps.isEmpty()) "Whole image (no partition table)" else "Whole image") })
+                    PopChip(sel == -1, { sel = -1 }, { Text(if (ps.isEmpty()) "Whole image (no partition table)" else "Whole image") })
                     if (ps.isNotEmpty()) VolumeBar(ps, sel) { sel = it }
                     ps.getOrNull(sel)?.let { p ->
                         Column {
@@ -588,7 +585,7 @@ fun MountDialog(
                 Text("Filesystem", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("auto", "iso9660", "udf", "ext4", "vfat", "exfat", "ntfs3", "hfsplus", "hfs").forEach {
-                        FilterChip(fs == it, { fs = it }, { Text(it) })
+                        PopChip(fs == it, { fs = it }, { Text(it) })
                     }
                 }
                 if (eff in setOf("hfsplus", "hfs"))
@@ -744,9 +741,9 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
     val eff = if (mode == 2) "hfsplus" else fs
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(mode == 0, { mode = 0 }, { Text("New image") })
-            FilterChip(mode == 1, { mode = 1 }, { Text("Format existing") })
-            FilterChip(mode == 2, { mode = 2 }, { Text("From folder (HFS+)") })
+            PopChip(mode == 0, { mode = 0 }, { Text("New image") })
+            PopChip(mode == 1, { mode = 1 }, { Text("Format existing") })
+            PopChip(mode == 2, { mode = 2 }, { Text("From folder (HFS+)") })
         }
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -771,8 +768,8 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(size, { size = it }, label = { Text("Size") }, singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                            FilterChip(!gb, { gb = false }, { Text("MB") })
-                            FilterChip(gb, { gb = true }, { Text("GB") })
+                            PopChip(!gb, { gb = false }, { Text("MB") })
+                            PopChip(gb, { gb = true }, { Text("GB") })
                         }
                     }
                 }
@@ -785,7 +782,7 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
                 }
                 if (mode == 2) Text("HFS+ (macOS), written by the app's own engine. No kernel driver needed to create it.", style = MaterialTheme.typography.bodyMedium)
                 else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    types.forEach { (id, text) -> FilterChip(fs == id, { fs = id }, { Text(text) }) }
+                    types.forEach { (id, text) -> PopChip(fs == id, { fs = id }, { Text(text) }) }
                 }
                 if (eff == "hfsplus") Text("Built-in formatter (experimental). Check the result with fsck.hfsplus or on a Mac before trusting it.", style = MaterialTheme.typography.bodySmall, color = cs.primary)
                 if (eff != "raw") OutlinedTextField(label, { label = it }, label = { Text("Volume name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -817,7 +814,7 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
                     }
                 }
             },
-            modifier = Modifier.fillMaxWidth().height(56.dp)
+            modifier = Modifier.fillMaxWidth().height(56.dp).pop()
         ) { Text(listOf("Create image", "Format image", "Pack folder into image")[mode]) }
     }
     if (confirm) CleanDialog(Ic.Delete, cs.error, "Erase this image?", { confirm = false }, "Format", cs.error, {
@@ -866,11 +863,14 @@ fun UsbScreen(
                 Text("USB method", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("auto" to "Auto", "setprop" to "setprop", "configfs" to "configfs", "legacy" to "Legacy").forEach { (id, t) ->
-                        FilterChip(mode == id, { mode = id }, { Text(t) })
+                        PopChip(mode == id, { mode = id }, { Text(t) })
                     }
                 }
-                if (rw) Text("Eject the drive safely on the computer before stopping, and don't use the image on the phone meanwhile.", style = MaterialTheme.typography.bodySmall, color = cs.error)
-                Button({ onStart(!rw, cd, mode) }, enabled = file.isNotBlank() && status == null, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text("Start sharing") }
+                if (rw) Text(
+                    "Before unplugging: eject the drive on the PC and wait until it says it's safe. Pulling the cable during a write can corrupt files. NTFS copes with this better than exFAT or FAT32.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error
+                )
+                Button({ onStart(!rw, cd, mode) }, enabled = file.isNotBlank() && status == null, modifier = Modifier.fillMaxWidth().height(56.dp).pop()) { Text("Start sharing") }
                 OutlinedButton(onDiag, modifier = Modifier.fillMaxWidth()) { Text("Run diagnostics") }
             }
         }

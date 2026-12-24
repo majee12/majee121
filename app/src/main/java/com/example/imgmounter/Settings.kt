@@ -62,7 +62,7 @@ fun SettingsDialog(onClose: () -> Unit) {
                 Text("Theme", style = MaterialTheme.typography.titleSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("system", "light", "dark").forEach {
-                        FilterChip(Prefs.theme == it, { Prefs.theme = it; Prefs.save() }, { Text(it.replaceFirstChar(Char::uppercase)) })
+                        PopChip(Prefs.theme == it, { Prefs.theme = it; Prefs.save() }, { Text(it.replaceFirstChar(Char::uppercase)) })
                     }
                 }
                 Toggle("Wallpaper colors (Android 12+)", Prefs.dynamicColor) { Prefs.dynamicColor = it }

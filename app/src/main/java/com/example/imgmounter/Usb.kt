@@ -31,7 +31,7 @@ set_lun() {
   echo @RO > "@1/ro" 2>/dev/null; echo @CD > "@1/cdrom" 2>/dev/null; echo 1 > "@1/removable" 2>/dev/null
   echo "@IMG" > "@1/file" 2>/dev/null
   # Read-write only: skip the forced flush after every write. Faster; eject on the PC before disconnecting.
-  [ "@RO" = 0 ] && echo 1 > "@1/nofua" 2>/dev/null
+  [ "@RO" = 0 ] && echo 0 > "@1/nofua" 2>/dev/null
   [ "@(cat "@1/file" 2>/dev/null)" = "@IMG" ]
 }
 
@@ -139,7 +139,7 @@ suspend fun shareUsb(file: String, ro: Boolean, cd: Boolean, mode: String): Stri
 }
 
 suspend fun stopUsb(): String {
-    val (_, o) = Root.run(sh(hdr() + COMMON + "\nundo\necho done"))
+    val (_, o) = Root.run(sh(hdr() + COMMON + "\nsync\nundo\nsync\necho done"))
     return if (o.endsWith("done")) "USB sharing stopped" else o.lines().lastOrNull().orEmpty()
 }
 
