@@ -65,13 +65,20 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Drivers.nativeDir = applicationInfo.nativeLibraryDir
+        Prefs.load(this)
         setContent {
-            val dark = isSystemInDarkTheme()
+            val dark = when (Prefs.theme) { "light" -> false; "dark" -> true; else -> isSystemInDarkTheme() }
             val ctx = LocalContext.current
-            val cs = when {
-                Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+            val base = when {
+                Build.VERSION.SDK_INT >= 31 && Prefs.dynamicColor -> if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
                 dark -> Dark
                 else -> Light
+            }
+            val cs = if (dark && Prefs.black) base.copy(background = Color.Black, surface = Color.Black) else base
+            // Status and navigation bar icons must follow the chosen theme, not the system's.
+            SideEffect {
+                val bars = androidx.activity.SystemBarStyle.auto(0, 0) { dark }
+                enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
             }
             MaterialTheme(
                 colorScheme = cs,
@@ -94,7 +101,8 @@ fun segShape(i: Int, n: Int): Shape {
 fun human(b: Long) = when {
     b >= 1L shl 30 -> "%.1f GB".format(b / 1073741824.0)
     b >= 1L shl 20 -> "${b shr 20} MB"
-    else -> "${b shr 10} KB"
+    b >= 1L shl 10 -> "${b shr 10} KB"
+    else -> "$b B"
 }
 
 @Composable
@@ -128,6 +136,7 @@ fun App(resumeTick: Int = 0) {
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val cs = MaterialTheme.colorScheme
     var tab by remember { mutableIntStateOf(0) }
+    var settings by remember { mutableStateOf(false) }
     var path by remember { mutableStateOf("/sdcard") }
     var mounts by remember { mutableStateOf(listOf<Mount>()) }
     var busy by remember { mutableStateOf(false) }
@@ -155,12 +164,15 @@ fun App(resumeTick: Int = 0) {
     }
     LaunchedEffect(Unit) { refresh() }
 
+    if (settings) SettingsDialog { settings = false }
+
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         containerColor = cs.surface,
         topBar = {
             LargeTopAppBar(
                 title = { Text(listOf("IMG Mounter", "Mounted images", "Create image", "USB drive", "Flash drive")[tab], fontWeight = FontWeight.SemiBold) },
+                actions = { TextButton({ settings = true }) { Text("Settings") } },
                 scrollBehavior = scroll,
                 colors = TopAppBarDefaults.largeTopAppBarColors(containerColor = cs.surface, scrolledContainerColor = cs.surfaceContainer)
             )
@@ -315,12 +327,26 @@ fun Browse(
     var items by remember(path) { mutableStateOf(listOf<String>()) }
     var err by remember(path) { mutableStateOf<String?>(null) }
     LaunchedEffect(path, tick) { val (l, e) = listDir(path); items = l; err = e }
+    var sizes by remember(path) { mutableStateOf(mapOf<String, Long>()) }
+    var sizing by remember(path) { mutableStateOf(true) }
+    // Files are quick, so show them first; adding up folders can take a while.
+    var editing by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(path, tick, Prefs.folderSizes) {
+        sizing = Prefs.folderSizes
+        val files = entrySizes(path, false)
+        sizes = files
+        if (Prefs.folderSizes) sizes = files + entrySizes(path, true)
+        sizing = false
+    }
     var sel by remember(path) { mutableStateOf(setOf<String>()) }
     var menu by remember { mutableStateOf<String?>(null) }
     var dlg by remember { mutableStateOf("") }
     var targets by remember { mutableStateOf(listOf<String>()) }
     var input by remember { mutableStateOf("") }
     var jump by remember { mutableStateOf(false) }
+    var shown = items.filter { Prefs.showHidden || !it.startsWith(".") }
+    if (Prefs.sortBySize) shown = shown.sortedByDescending { sizes[it.trimEnd('/')] ?: 0L }
+    if (Prefs.foldersFirst) shown = shown.sortedByDescending { it.endsWith("/") }
     val imgExt = setOf("img", "iso", "raw", "dmg", "sqsh", "squashfs")
     fun full(n: String) = path.trimEnd('/') + "/" + n.trimEnd('/')
     fun doJob(block: suspend () -> String) = onJob { val m = block(); tick++; m }
@@ -344,7 +370,7 @@ fun Browse(
                             Text("Location", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                             Text(path, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                        IconButton({ input = ""; dlg = "mkdir" }) { Icon(Ic.NewFolder, "New folder") }
+                        IconButton({ input = ""; dlg = "newfile" }) { Icon(Ic.File, "New text file") }
                     }
                     Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton({ onPath(path.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }) }) {
@@ -365,18 +391,18 @@ fun Browse(
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             err?.let { item { Text(it, Modifier.padding(16.dp), color = cs.error) } }
-            if (err == null && items.isEmpty()) item { Text("Empty folder", Modifier.padding(16.dp), color = cs.onSurfaceVariant) }
-            itemsIndexed(items, key = { _, n -> n }) { i, n ->
+            if (err == null && shown.isEmpty()) item { Text("Empty folder", Modifier.padding(16.dp), color = cs.onSurfaceVariant) }
+            itemsIndexed(shown, key = { _, n -> n }) { i, n ->
                 val dir = n.endsWith("/")
                 val name = n.trimEnd('/')
                 val fp = full(n)
                 val img = name.substringAfterLast('.', "").lowercase() in imgExt
                 val picked = fp in sel
-                val shape = segShape(i, items.size)
+                val shape = segShape(i, shown.size)
                 Surface(
                     shape = shape, color = if (picked) cs.secondaryContainer else cs.surfaceContainerHigh,
                     modifier = Modifier.fillMaxWidth().clip(shape).combinedClickable(
-                        onClick = { if (sel.isNotEmpty()) sel = if (picked) sel - fp else sel + fp else if (dir) onPath(fp) else onPick(fp) },
+                        onClick = { if (sel.isNotEmpty()) sel = if (picked) sel - fp else sel + fp else if (dir) onPath(fp) else if (name.substringAfterLast('.', "").lowercase() in TEXT_EXT) editing = fp else onPick(fp) },
                         onLongClick = { if (sel.isNotEmpty()) sel = if (picked) sel - fp else sel + fp else menu = fp }
                     )
                 ) {
@@ -386,7 +412,9 @@ fun Browse(
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(if (dir) "Folder" else if (img) "Disk image" else "File", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            val kind = if (dir) "Folder" else if (img) "Disk image" else "File"
+                            val size = sizes[name]?.let { human(it) } ?: if (dir && sizing && Prefs.folderSizes) "Calculating…" else null
+                            Text(if (size == null) kind else "$kind · $size", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                         }
                         if (img && sel.isEmpty()) Pill("Mount", cs.primaryContainer, cs.onPrimaryContainer)
                     }
@@ -411,6 +439,10 @@ fun Browse(
             }
             Spacer(Modifier.height(8.dp))
             SheetAction(Ic.Check, "Select") { menu = null; sel = sel + fp }
+            if (items.none { it == fp.substringAfterLast('/') + "/" }) {
+                SheetAction(Ic.Edit, "Edit as text") { menu = null; editing = fp }
+                SheetAction(Ic.Disc, "Mount options") { menu = null; onPick(fp) }
+            }
             SheetAction(Ic.Copy, "Copy") { menu = null; onClip(Clip(listOf(fp), false)) }
             SheetAction(Ic.Move, "Move") { menu = null; onClip(Clip(listOf(fp), true)) }
             SheetAction(Ic.Edit, "Rename") { menu = null; targets = listOf(fp); input = fp.substringAfterLast('/'); dlg = "rename" }
@@ -419,7 +451,12 @@ fun Browse(
         }
     }
 
+    editing?.let { TextEditor(it) { editing = null; tick++ } }
+
     when (dlg) {
+        "newfile" -> CleanDialog(Ic.File, cs.primary, "New text file", { dlg = "" }, "Create", cs.primary, {
+            dlg = ""; val nn = input; doJob { makeFile(path, nn) }
+        }) { OutlinedTextField(input, { input = it }, singleLine = true, label = { Text("File name") }) }
         "delete" -> CleanDialog(Ic.Delete, cs.error, if (targets.size == 1) "Delete this item?" else "Delete ${targets.size} items?", { dlg = "" }, "Delete", cs.error, {
             dlg = ""; sel = emptySet(); val t = targets; doJob { deleteItems(t) }
         }) { Text(if (targets.size == 1) targets[0].substringAfterLast('/') else "They will be removed permanently.") }
@@ -492,7 +529,7 @@ fun MountDialog(
     val cs = MaterialTheme.colorScheme
     var parts by remember { mutableStateOf<List<Part>?>(null) }
     var sel by remember { mutableIntStateOf(-1) }
-    var ro by remember { mutableStateOf(true) }
+    var ro by remember { mutableStateOf(!Prefs.writable) }
     var vis by remember { mutableStateOf(true) }
     var fs by remember { mutableStateOf("auto") }
     LaunchedEffect(file) { val p = parsePartitions(file); parts = p; if (p.isNotEmpty()) sel = 0 }

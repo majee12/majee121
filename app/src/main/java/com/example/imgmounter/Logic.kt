@@ -148,7 +148,9 @@ suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs:
     val root = if (visible) "/data/media/0/Mounted" else "/mnt/imgmount"
     val mp = "$root/$base"
     val view = "/mnt/imgview/$base"
-    val binds = if (visible) "for BT in $BIND_LIST; do [ -d \"\${BT%/Mounted}\" ] && mkdir -p \"\$BT/$base\" 2>/dev/null && mount --bind ${q(mp)} \"\$BT/$base\" 2>/dev/null; done" else ":"
+    val bindCmd = if (visible) "for BT in $BIND_LIST; do [ -d \"\${BT%/Mounted}\" ] && mkdir -p \"\$BT/$base\" 2>/dev/null && mount --bind ${q(mp)} \"\$BT/$base\" 2>/dev/null; done" else ":"
+    // Writable mounts: ext4 keeps its own permissions, so open up its top folder for other apps.
+    val binds = if (visible && !ro) "chmod 0777 ${q(mp)} 2>/dev/null; $bindCmd" else bindCmd
     val types = fsOrderFor(file, offset, fs)
     val real = realPath(file)
     val imgview = "${Drivers.nativeDir}/${Drivers.IMGVIEW_LIB}"
@@ -158,7 +160,7 @@ suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs:
     val attempts = drivers.joinToString("\n") { d ->
         val bin = "${Drivers.nativeDir}/${d.libName}"
         """
-        ${q(bin)} ${d.args(ro)} "@SRC" ${q(mp)} >/dev/null 2>&1
+        ${q(bin)} ${d.args(ro)} ${if (visible) d.shared else ""} "@SRC" ${q(mp)} >/dev/null 2>&1
         sleep 1
         if grep -q ' ${mp} ' /proc/mounts; then
           ${binds}
@@ -203,7 +205,7 @@ suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs:
         if [ "@LOOPED" = 1 ]; then
           LAST="no kernel filesystem type worked"
           for T in {{TYPES}}; do
-            case "@T" in vfat|exfat|hfsplus|hfs|iso9660|udf|ntfs3) X=",uid=1023,gid=1023" ;; *) X="" ;; esac
+            case "@T" in vfat|exfat|ntfs3|hfsplus|hfs|udf) X=",uid=1023,gid=1023{{UMASK}}" ;; iso9660) X=",uid=1023,gid=1023" ;; *) X="" ;; esac
             for E in "@CTX@X" "@CTX" "@X" ""; do
               OUT=@(mount -t @T -o {{OPT}}@E @DEV {{MP}} 2>&1) && {
                 {{BINDS}}
@@ -223,7 +225,7 @@ suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs:
         .replace("{{RO}}", if (ro) "-r" else "").replace("{{OFF}}", if (offset > 0) "-o $offset" else "")
         .replace("{{OPT}}", if (ro) "ro" else "rw").replace("{{F}}", q(real))
         .replace("{{MP}}", q(mp)).replace("{{ROOT}}", q(root)).replace("{{TYPES}}", types).replace("{{SHOW}}", disp(mp)).replace("{{BINDS}}", binds)
-        .replace("{{USERSPACE}}", userspace)
+        .replace("{{USERSPACE}}", userspace).replace("{{UMASK}}", if (visible) ",umask=0000" else "")
     val (c, o) = Root.run(ns(script))
     return (c == 0) to o.lines().lastOrNull().orEmpty()
 }

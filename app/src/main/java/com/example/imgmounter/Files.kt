@@ -36,3 +36,31 @@ suspend fun makeDir(dir: String, name: String): String {
     val (_, o) = Root.run(ns("mkdir ${q(dir.trimEnd('/') + "/" + n)} && echo ok"))
     return if (o.endsWith("ok")) "Folder created" else "Could not create folder"
 }
+
+/**
+ * Sizes in bytes of the entries directly inside [dir], keyed by name: plain files, or (with [folders]) the space
+ * each folder uses including everything in it. Entries that can't be read are left out.
+ */
+suspend fun entrySizes(dir: String, folders: Boolean): Map<String, Long> {
+    val cmd = if (folders) {
+        // Skip the kernel's virtual trees. -x stays on each folder's own filesystem.
+        "find . -mindepth 1 -maxdepth 1 -type d ! -path ./proc ! -path ./sys ! -path ./dev -exec du -skx {} + 2>/dev/null"
+    } else {
+        "find . -mindepth 1 -maxdepth 1 ! -type d -exec stat -L -c '%s %n' {} + 2>/dev/null"
+    }
+    val (_, out) = Root.run(ns("cd ${q(dir)} && $cmd"))
+    return out.lines().mapNotNull { line ->
+        val parts = line.trim().split(Regex("\\s+"), limit = 2)
+        val n = parts.getOrNull(0)?.toLongOrNull()
+        if (n == null || parts.size < 2) null else parts[1].removePrefix("./") to (if (folders) n * 1024 else n)
+    }.toMap()
+}
+
+/** Creates an empty file without overwriting an existing one. */
+suspend fun makeFile(dir: String, name: String): String {
+    val n = name.trim()
+    if (n.isEmpty() || n.contains('/')) return "Invalid name"
+    val f = q(dir.trimEnd('/') + "/" + n)
+    val (_, o) = Root.run(ns("[ -e $f ] && echo exists || { : > $f && echo ok; }"))
+    return when (o.lines().lastOrNull()) { "ok" -> "File created"; "exists" -> "That name already exists"; else -> "Could not create the file" }
+}

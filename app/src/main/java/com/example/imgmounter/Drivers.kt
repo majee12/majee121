@@ -15,6 +15,8 @@ class FsDriver(
     val libName: String,
     /** Shown in messages. */
     val title: String,
+    /** Extra options for mounts other apps should reach: without allow_other only root can open a FUSE mount. */
+    val shared: String = "-o allow_other",
     /** Mount options for ro/rw. The build script checks these flags against the driver's --help output. */
     val args: (ro: Boolean) -> String
 )
@@ -27,9 +29,9 @@ object Drivers {
     const val IMGVIEW_LIB = "libimgview.so"
 
     val all: List<FsDriver> = listOf(
-        FsDriver("ntfs", "libntfs3g.so", "ntfs-3g") { ro -> if (ro) "-o ro,windows_names" else "-o rw,windows_names" },
+        FsDriver("ntfs", "libntfs3g.so", "ntfs-3g", shared = "-o allow_other,umask=000", args = { ro -> if (ro) "-o ro,windows_names" else "-o rw,windows_names" }),
         FsDriver("ext4", "libfuse2fs.so", "fuse2fs") { ro -> if (ro) "-o ro" else "-o rw" },
-        FsDriver("exfat", "libexfatfuse.so", "exfat-fuse") { ro -> if (ro) "-o ro" else "-o rw" },
+        FsDriver("exfat", "libexfatfuse.so", "exfat-fuse", shared = "-o allow_other,umask=0", args = { ro -> if (ro) "-o ro" else "-o rw" }),
         FsDriver("hfsplus", "libhfsfuse.so", "hfsfuse") { ro -> if (ro) "-o ro" else "-o rw" },
         FsDriver("apfs", "libapfsfuse.so", "apfs-fuse") { _ -> "-o ro" }   // apfs-fuse is read-only by design
     )
