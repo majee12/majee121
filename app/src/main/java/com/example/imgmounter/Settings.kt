@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.dp
 object Prefs {
     private var store: SharedPreferences? = null
     var theme by mutableStateOf("system")   // system, light, dark
-    var dynamicColor by mutableStateOf(false)
+    var dynamicColor by mutableStateOf(true)
     var black by mutableStateOf(false)
     var showHidden by mutableStateOf(true)
     var foldersFirst by mutableStateOf(true)
@@ -27,7 +27,7 @@ object Prefs {
         val p = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
         store = p
         theme = p.getString("theme", "system") ?: "system"
-        dynamicColor = p.getBoolean("dynamic", false)
+        dynamicColor = p.getBoolean("dynamic", true)
         black = p.getBoolean("black", false)
         showHidden = p.getBoolean("hidden", true)
         foldersFirst = p.getBoolean("folders_first", true)
@@ -62,7 +62,7 @@ fun SettingsDialog(onClose: () -> Unit) {
                 Text("Theme", style = MaterialTheme.typography.titleSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("system", "light", "dark").forEach {
-                        PopChip(Prefs.theme == it, { Prefs.theme = it; Prefs.save() }, { Text(it.replaceFirstChar(Char::uppercase)) })
+                        FilterChip(Prefs.theme == it, { Prefs.theme = it; Prefs.save() }, { Text(it.replaceFirstChar(Char::uppercase)) })
                     }
                 }
                 Toggle("Wallpaper colors (Android 12+)", Prefs.dynamicColor) { Prefs.dynamicColor = it }
