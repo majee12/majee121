@@ -460,12 +460,16 @@ fun Browse(
                         Column(Modifier.weight(1f)) {
                             Text(name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(if (dir) "Folder" else if (img) "Disk image" else "File", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                            // How big this folder is compared with the largest one here.
-                            if (dir && bytes != null && biggest > 0) LinearProgressIndicator(
-                                progress = { (bytes.toFloat() / biggest).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 12.dp).height(6.dp),
-                                color = cs.primary, trackColor = cs.surfaceContainerHighest, strokeCap = StrokeCap.Round
-                            )
+                            // Material You capacity bar: this folder's size compared with the largest one here.
+                            if (dir && bytes != null && biggest > 0) Surface(
+                                color = cs.secondaryContainer, shape = CircleShape,
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, end = 4.dp).height(10.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.CenterStart) {
+                                    Surface(color = cs.primary, shape = CircleShape,
+                                        modifier = Modifier.fillMaxWidth((bytes.toFloat() / biggest).coerceIn(0.03f, 1f)).fillMaxHeight()) {}
+                                }
+                            }
                         }
                         Spacer(Modifier.width(8.dp))
                         if (bytes != null) Pill(human(bytes), if (dir) cs.primaryContainer else cs.surfaceContainerHighest, if (dir) cs.onPrimaryContainer else cs.onSurface)
