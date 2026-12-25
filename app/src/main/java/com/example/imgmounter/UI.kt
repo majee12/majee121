@@ -368,6 +368,7 @@ fun Browse(
     // Files are quick, so show them first; adding up folders can take a while.
     var editing by remember { mutableStateOf<String?>(null) }
     var props by remember { mutableStateOf<String?>(null) }
+    var media by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(path, tick, Prefs.folderSizes) {
         sizing = Prefs.folderSizes
         val files = entrySizes(path, false)
@@ -384,7 +385,6 @@ fun Browse(
     var shown = items.filter { Prefs.showHidden || !it.startsWith(".") }
     if (Prefs.sortBySize) shown = shown.sortedByDescending { sizes[it.trimEnd('/')] ?: 0L }
     if (Prefs.foldersFirst) shown = shown.sortedByDescending { it.endsWith("/") }
-    val imgExt = setOf("img", "iso", "raw", "dmg", "sqsh", "squashfs")
     fun full(n: String) = path.trimEnd('/') + "/" + n.trimEnd('/')
     fun doJob(block: suspend () -> String) = onJob { val m = block(); tick++; m }
 
@@ -441,7 +441,7 @@ fun Browse(
                 val dir = n.endsWith("/")
                 val name = n.trimEnd('/')
                 val fp = full(n)
-                val img = name.substringAfterLast('.', "").lowercase() in imgExt
+                val kind = FileKind.of(name)
                 val picked = fp in sel
                 val shape = segShape(i, shown.size)
                 Surface(
@@ -453,13 +453,14 @@ fun Browse(
                     )
                 ) {
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Badge(if (picked) Ic.Check else if (dir) Ic.Folder else if (img) Ic.Disc else Ic.File,
-                            if (picked) cs.primary else if (dir) Hue.Blue else if (img) Hue.Green else Hue.Slate)
+                        if (!picked && !dir && kind == FileKind.DiskImage) DiskImageIcon()
+                        else Badge(if (picked) Ic.Check else if (dir) Ic.Folder else kind.icon,
+                            if (picked) cs.primary else if (dir) Hue.Blue else kind.color)
                         Spacer(Modifier.width(14.dp))
                         val bytes = sizes[name]
                         Column(Modifier.weight(1f)) {
                             Text(name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(if (dir) "Folder" else if (img) "Disk image" else "File", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            Text(if (dir) "Folder" else kind.label, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                             // Material You capacity bar: this folder's size compared with the largest one here.
                             if (dir && bytes != null && biggest > 0) Surface(
                                 color = cs.secondaryContainer, shape = CircleShape,
@@ -496,9 +497,16 @@ fun Browse(
             }
             Spacer(Modifier.height(8.dp))
             if (items.none { it == fp.substringAfterLast('/') + "/" }) {
-                SheetAction(Ic.Edit, "Edit as text") { menu = null; editing = fp }
-                SheetAction(Ic.Disc, "Mount options") { menu = null; onPick(fp) }
-                SheetAction(Ic.File, "Image properties and partitions") { menu = null; props = fp }
+                val kind = FileKind.of(fp)
+                if (kind == FileKind.Audio || kind == FileKind.Video) SheetAction(Ic.Play, "Play") { menu = null; media = fp }
+                if (kind == FileKind.Text || kind == FileKind.Other) SheetAction(Ic.Edit, "Edit as text") { menu = null; editing = fp }
+                if (kind == FileKind.DiskImage) {
+                    SheetAction(Ic.Disc, "Mount options") { menu = null; onPick(fp) }
+                    SheetAction(Ic.File, "Disk image properties and partitions") { menu = null; props = fp }
+                } else if (kind == FileKind.Other) {
+                    // Disk images don't always have a known extension (.bin, for example).
+                    SheetAction(Ic.Disc, "Open as disk image") { menu = null; onPick(fp) }
+                }
             }
             SheetAction(Ic.Copy, "Copy") { menu = null; onClip(Clip(listOf(fp), false)) }
             SheetAction(Ic.Move, "Move") { menu = null; onClip(Clip(listOf(fp), true)) }
@@ -509,6 +517,7 @@ fun Browse(
     }
 
     editing?.let { TextEditor(it) { editing = null; tick++ } }
+    media?.let { MediaPlayerScreen(it) { media = null } }
     props?.let { ImageProperties(it, { props = null }) { block -> doJob(block) } }
 
     when (dlg) {
@@ -741,7 +750,8 @@ fun PathPicker(start: String, pickFile: Boolean, title: String? = null, onDismis
                         modifier = Modifier.fillMaxWidth().pop()
                     ) {
                         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Badge(if (dir) Ic.Folder else if (img) Ic.Disc else Ic.File, if (dir) Hue.Blue else if (img) Hue.Green else Hue.Slate)
+                            if (img && !dir) DiskImageIcon()
+                            else Badge(if (dir) Ic.Folder else Ic.File, if (dir) Hue.Blue else Hue.Slate)
                             Spacer(Modifier.width(14.dp))
                             Text(nm, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
