@@ -205,7 +205,7 @@ build_ntfs3g() {
   write_mnt_compat
   ( cd "$WORK/ntfs-3g" && ./autogen.sh && ./configure --host="$TRIPLE" --prefix="$PREFIX" \
       --disable-shared --enable-static --disable-ntfsprogs --disable-plugins --with-fuse=internal ac_cv_func_ffs=yes \
-      CFLAGS="$CFLAGS -include $WORK/mnt_compat.h" CPPFLAGS="-I$PREFIX/include/fuse3" LDFLAGS="-L$PREFIX/lib" \
+      CFLAGS="$CFLAGS -include $WORK/mnt_compat.h" LDFLAGS="-L$PREFIX/lib" \
     && make -j"$JOBS" && make -C src ntfs-3g ) >"$WORK/ntfs3g.log" 2>&1 || return 1
   check_flags "$WORK/ntfs-3g/src/ntfs-3g" "windows_names" && install_lib "$WORK/ntfs-3g/src/ntfs-3g" libntfs3g.so
 }
@@ -216,7 +216,10 @@ build_fuse2fs() {
   write_mnt_compat
   cat >"$WORK/e2-cc" <<WRAP
 #!/bin/sh
-exec "$CC" -include "$WORK/mnt_compat.h" "\$@"
+for a in "\$@"; do
+  case "\$a" in -c|-E) exec "$CC" -include "$WORK/mnt_compat.h" "\$@" ;; esac
+done
+exec "$CC" -include "$WORK/mnt_compat.h" "\$@" -L"$PREFIX/lib" -ldl -llog
 WRAP
   chmod +x "$WORK/e2-cc"
   ( cd "$WORK/e2fsprogs" && mkdir -p build && cd build && ../configure --host="$TRIPLE" --build=x86_64-pc-linux-gnu BUILD_CC=gcc --enable-fuse2fs \
@@ -245,7 +248,7 @@ version="-UFUSE_USE_VERSION -DFUSE_USE_VERSION=35"
 for a in "\$@"; do
   case "\$a" in -c|-E) exec "$CC" "\$@" \$version ;; -shared) exec "$CC" "\$@" ;; esac
 done
-exec "$CC" -static "\$@" \$version -lfuse3 -llog -lpthread -ldl
+exec "$CC" -static "\$@" \$version -L"$PREFIX/lib" -lfuse3 -llog -lpthread -ldl
 WRAP
   chmod +x "$WORK/hfs-cc"
   cp "$PREFIX/lib/libfuse3.a" "$PREFIX/lib/libfuse.a"
@@ -287,7 +290,7 @@ build_mkntfs() {
   write_mnt_compat
   ( cd "$WORK/ntfs-3g-mk" && ./autogen.sh && ./configure --host="$TRIPLE" --prefix="$PREFIX" \
       --disable-shared --enable-static --disable-plugins --without-fuse ac_cv_func_ffs=yes \
-      CFLAGS="$CFLAGS -include $WORK/mnt_compat.h" CPPFLAGS="-I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" \
+      CFLAGS="$CFLAGS -include $WORK/mnt_compat.h" LDFLAGS="-static -L$PREFIX/lib" \
     && make -j"$JOBS" && make -C ntfsprogs mkntfs ) >"$WORK/mkntfs.log" 2>&1 || return 1
   check_flags "$WORK/ntfs-3g-mk/ntfsprogs/mkntfs" "label" && install_lib "$WORK/ntfs-3g-mk/ntfsprogs/mkntfs" libmkntfs.so
 }
