@@ -312,6 +312,7 @@ build_wimlib() {
   local ntfs="$WORK/ntfs-3g-mk" d="$WORK/wimlib"
   [ -f "$ntfs/libntfs-3g/.libs/libntfs-3g.a" ] || return 1
   rm -rf "$d"; mkdir -p "$d/pc"
+  # wimlib uses glob(), which bionic declares from API 28. It is linked fully static, so it still runs on older Android.
   # libntfs-3g was built but never installed, so describe it to pkg-config ourselves.
   cat >"$d/pc/libntfs-3g.pc" <<PC
 Name: libntfs-3g
@@ -321,7 +322,7 @@ Cflags: -I$ntfs/include
 Libs: $ntfs/libntfs-3g/.libs/libntfs-3g.a
 PC
   ( cd "$d" && curl -fsSL --retry 3 https://wimlib.net/downloads/wimlib-1.14.4.tar.gz | tar -xz --strip-components=1 \
-    && PKG_CONFIG_LIBDIR="$d/pc" PKG_CONFIG_PATH= ./configure --host="$TRIPLE" --without-fuse --disable-shared --enable-static \
+    && PKG_CONFIG_LIBDIR="$d/pc" PKG_CONFIG_PATH= ./configure CC="$BIN/${TRIPLE}28-clang" --host="$TRIPLE" --without-fuse --disable-shared --enable-static \
          LIBNTFS_3G_CFLAGS="-I$ntfs/include" LIBNTFS_3G_LIBS="$ntfs/libntfs-3g/.libs/libntfs-3g.a" \
     && make -j"$JOBS" LDFLAGS="-all-static -L$PREFIX/lib" ) >"$WORK/wimlib.log" 2>&1 || return 1
   check_flags "$d/wimlib-imagex" "apply" && install_lib "$d/wimlib-imagex" libwimlib.so
