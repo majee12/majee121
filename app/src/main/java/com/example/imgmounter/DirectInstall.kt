@@ -63,7 +63,7 @@ suspend fun directInstall(cacheDir: File, source: String, index: Int, image: Str
         }
         attach {{EOFF}} {{ELEN}} || fail 'No usable loop device for the EFI partition'; E=@D
         attach {{WOFF}} {{WLEN}} || fail 'No usable loop device for the Windows partition'; W=@D
-        newfs_msdos -F 32 -L EFI @E >/dev/null || fail 'Could not format the EFI partition'
+        newfs_msdos -F 32 -c 2 -L EFI @E >/dev/null || fail 'Could not format the EFI partition'
         {{BIN}}/libmkntfs.so -Q -F -L Windows -p {{WLBA}} -H 255 -S 63 @W >/dev/null || fail 'mkntfs failed'
         case "@SRC" in *.iso|*.ISO)
           mount -t udf -o ro,loop "@SRC" @T/iso || fail 'Could not open the ISO'
