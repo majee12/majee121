@@ -311,10 +311,18 @@ build_mkbcd() {
 build_wimlib() {
   local ntfs="$WORK/ntfs-3g-mk" d="$WORK/wimlib"
   [ -f "$ntfs/libntfs-3g/.libs/libntfs-3g.a" ] || return 1
-  rm -rf "$d"; mkdir -p "$d"
+  rm -rf "$d"; mkdir -p "$d/pc"
+  # libntfs-3g was built but never installed, so describe it to pkg-config ourselves.
+  cat >"$d/pc/libntfs-3g.pc" <<PC
+Name: libntfs-3g
+Description: libntfs-3g from the mkntfs build
+Version: 2022.10.3
+Cflags: -I$ntfs/include
+Libs: $ntfs/libntfs-3g/.libs/libntfs-3g.a
+PC
   ( cd "$d" && curl -fsSL --retry 3 https://wimlib.net/downloads/wimlib-1.14.4.tar.gz | tar -xz --strip-components=1 \
-    && ./configure --host="$TRIPLE" --without-fuse --disable-shared --enable-static \
-         NTFS_3G_CFLAGS="-I$ntfs/include" NTFS_3G_LIBS="$ntfs/libntfs-3g/.libs/libntfs-3g.a" \
+    && PKG_CONFIG_LIBDIR="$d/pc" PKG_CONFIG_PATH= ./configure --host="$TRIPLE" --without-fuse --disable-shared --enable-static \
+         LIBNTFS_3G_CFLAGS="-I$ntfs/include" LIBNTFS_3G_LIBS="$ntfs/libntfs-3g/.libs/libntfs-3g.a" \
     && make -j"$JOBS" LDFLAGS="-all-static -L$PREFIX/lib" ) >"$WORK/wimlib.log" 2>&1 || return 1
   check_flags "$d/wimlib-imagex" "apply" && install_lib "$d/wimlib-imagex" libwimlib.so
 }
