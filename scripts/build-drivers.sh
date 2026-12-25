@@ -291,7 +291,7 @@ build_mkntfs() {
   ( cd "$WORK/ntfs-3g-mk" && ./autogen.sh && ./configure --host="$TRIPLE" --prefix="$PREFIX" \
       --disable-shared --enable-static --disable-plugins --without-fuse ac_cv_func_ffs=yes \
       CFLAGS="$CFLAGS -include $WORK/mnt_compat.h" LDFLAGS="-static -L$PREFIX/lib" \
-    && make -j"$JOBS" -C libntfs-3g && make -j"$JOBS" -C ntfsprogs mkntfs ) >"$WORK/mkntfs.log" 2>&1 || return 1
+    && make -j"$JOBS" && make -C ntfsprogs mkntfs ) >"$WORK/mkntfs.log" 2>&1 || return 1
   check_flags "$WORK/ntfs-3g-mk/ntfsprogs/mkntfs" "label" && install_lib "$WORK/ntfs-3g-mk/ntfsprogs/mkntfs" libmkntfs.so
 }
 
