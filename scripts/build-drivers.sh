@@ -318,12 +318,12 @@ build_wimlib() {
 Name: libntfs-3g
 Description: libntfs-3g from the mkntfs build
 Version: 2022.10.3
-Cflags: -I$ntfs/include
+Cflags: -I$ntfs/include -DHAVE_FFS=1
 Libs: $ntfs/libntfs-3g/.libs/libntfs-3g.a
 PC
   ( cd "$d" && curl -fsSL --retry 3 https://wimlib.net/downloads/wimlib-1.14.4.tar.gz | tar -xz --strip-components=1 \
     && PKG_CONFIG_LIBDIR="$d/pc" PKG_CONFIG_PATH= ./configure CC="$BIN/${TRIPLE}28-clang" --host="$TRIPLE" --without-fuse --disable-shared --enable-static \
-         LIBNTFS_3G_CFLAGS="-I$ntfs/include" LIBNTFS_3G_LIBS="$ntfs/libntfs-3g/.libs/libntfs-3g.a" \
+         LIBNTFS_3G_CFLAGS="-I$ntfs/include -DHAVE_FFS=1" LIBNTFS_3G_LIBS="$ntfs/libntfs-3g/.libs/libntfs-3g.a" \
     && make -j"$JOBS" LDFLAGS="-all-static -L$PREFIX/lib" ) >"$WORK/wimlib.log" 2>&1 || return 1
   check_flags "$d/wimlib-imagex" "apply" && install_lib "$d/wimlib-imagex" libwimlib.so
 }
