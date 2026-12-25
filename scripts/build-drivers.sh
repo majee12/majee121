@@ -142,6 +142,33 @@ make_librt_stub() {
   "$CC" -c "$WORK/rt_stub.c" -o "$WORK/rt_stub.o" && "$AR" rcs "$PREFIX/lib/librt.a" "$WORK/rt_stub.o"
 }
 
+# Bionic keeps the pthread functions in libc, but several builds ask for -lpthread: give them an empty one.
+make_libpthread_stub() {
+  mkdir -p "$PREFIX/lib"
+  [ -f "$PREFIX/lib/libpthread.a" ] && return 0
+  printf 'int imgmounter_pthread_stub;\n' >"$WORK/pthread_stub.c"
+  "$CC" -c "$WORK/pthread_stub.c" -o "$WORK/pthread_stub.o" && "$AR" rcs "$PREFIX/lib/libpthread.a" "$WORK/pthread_stub.o"
+}
+
+# hasmntopt is not declared before API 26; ntfs-3g needs it.
+write_mnt_compat() {
+  cat >"$WORK/mnt_compat.h" <<'COMPAT'
+#include <mntent.h>
+#include <string.h>
+static inline char *imgmounter_hasmntopt(const struct mntent *m, const char *opt) { return strstr(m->mnt_opts, opt); }
+#define hasmntopt imgmounter_hasmntopt
+COMPAT
+}
+
+# apfs-fuse needs bzip2, which the NDK does not ship.
+build_bzip2() {
+  [ -f "$PREFIX/lib/libbz2.a" ] && return 0
+  fetch https://sourceware.org/git/bzip2.git bzip2-1.0.8 "$WORK/bzip2" || return 1
+  ( cd "$WORK/bzip2" && for f in blocksort huffman crctable randtable compress decompress bzlib; do
+      "$CC" $CFLAGS -D_FILE_OFFSET_BITS=64 -c "$f.c" -o "$f.o" || exit 1
+    done && "$AR" rcs "$PREFIX/lib/libbz2.a" *.o && mkdir -p "$PREFIX/include" && cp bzlib.h "$PREFIX/include/" ) >"$WORK/bzip2.log" 2>&1
+}
+
 build_fuse3() {
   [ -f "$PREFIX/lib/libfuse3.a" ] && return 0
   rm -rf "$WORK/libfuse"
@@ -172,7 +199,7 @@ build_ntfs3g() {
   fetch https://github.com/tuxera/ntfs-3g.git 2022.10.3 "$WORK/ntfs-3g" || return 1
   ( cd "$WORK/ntfs-3g" && ./autogen.sh && ./configure --host="$TRIPLE" --prefix="$PREFIX" \
       --disable-shared --enable-static --disable-ntfsprogs --disable-plugins --with-fuse=internal \
-      CPPFLAGS="-I$PREFIX/include/fuse3" LDFLAGS="-L$PREFIX/lib" \
+      CPPFLAGS="-D_GNU_SOURCE=1 -include $WORK/mnt_compat.h" LDFLAGS="-L$PREFIX/lib" \
     && make -j"$JOBS" && make -C src ntfs-3g ) >"$WORK/ntfs3g.log" 2>&1 || return 1
   check_flags "$WORK/ntfs-3g/src/ntfs-3g" "windows_names" && install_lib "$WORK/ntfs-3g/src/ntfs-3g" libntfs3g.so
 }
@@ -182,7 +209,8 @@ build_fuse2fs() {
   fetch https://github.com/tytso/e2fsprogs.git v1.47.1 "$WORK/e2fsprogs" || return 1
   ( cd "$WORK/e2fsprogs" && mkdir -p build && cd build && ../configure --host="$TRIPLE" --enable-fuse2fs \
       --disable-shared --enable-static --disable-uuidd --disable-defrag --disable-fsck \
-      CPPFLAGS="-I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" \
+      ac_cv_func_getrandom=no ac_cv_func_getentropy=no ac_cv_func_futimes=no \
+      CPPFLAGS="-I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" LIBS="-lfuse3 -lpthread -ldl" \
     && make -j"$JOBS" && make -C misc fuse2fs ) >"$WORK/fuse2fs.log" 2>&1 || return 1
   check_flags "$WORK/e2fsprogs/build/misc/fuse2fs" "-o" && install_lib "$WORK/e2fsprogs/build/misc/fuse2fs" libfuse2fs.so
 }
@@ -200,8 +228,10 @@ build_exfat() {
 build_hfsfuse() {
   fetch https://github.com/0x09/hfsfuse.git master "$WORK/hfsfuse" || return 1
   # Flags go in the environment: on make's command line they would replace the Makefile's own additions.
-  ( cd "$WORK/hfsfuse" && make version \
-    && CFLAGS="$CFLAGS -I$PREFIX/include" LDFLAGS="-static -L$PREFIX/lib" LDLIBS="-lpthread -ldl" \
+  cp "$PREFIX/lib/libfuse3.a" "$PREFIX/lib/libfuse.a"
+  sed -i 's/FUSE_USE_VERSION=29/FUSE_USE_VERSION=35/g' "$WORK/hfsfuse/Makefile"
+  ( cd "$WORK/hfsfuse" && { grep -n -i fuse Makefile || true; } && make version \
+    && CFLAGS="$CFLAGS -I$PREFIX/include -I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" LDLIBS="-lfuse3 -lpthread -ldl" \
        make CC="$CC" AR="$AR" RANLIB="$RANLIB" HAVE_FUSE3=yes hfsfuse ) >"$WORK/hfsfuse.log" 2>&1 || return 1
   check_flags "$WORK/hfsfuse/hfsfuse" "-o" && install_lib "$WORK/hfsfuse/hfsfuse" libhfsfuse.so
 }
@@ -210,6 +240,7 @@ build_apfsfuse() {
   git -C "$WORK/apfs-fuse" submodule update --init --depth 1 >"$WORK/apfs.log" 2>&1 || return 1
   ( cd "$WORK/apfs-fuse" && rm -rf build && mkdir build && cd build && cmake .. \
       -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API" \
+      -DCMAKE_C_FLAGS="-I$PREFIX/include -I$PREFIX/include/fuse3" -DCMAKE_CXX_FLAGS="-I$PREFIX/include -I$PREFIX/include/fuse3" \
       -DCMAKE_EXE_LINKER_FLAGS="-static -L$PREFIX/lib" -DCMAKE_PREFIX_PATH="$PREFIX" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     && make -j"$JOBS" ) >>"$WORK/apfs.log" 2>&1 || return 1
   local bin; bin="$(find "$WORK/apfs-fuse/build" -maxdepth 1 -name apfs-fuse -type f | head -1)"
@@ -221,7 +252,7 @@ build_mkntfs() {
   fetch https://github.com/tuxera/ntfs-3g.git 2022.10.3 "$WORK/ntfs-3g-mk" || return 1
   ( cd "$WORK/ntfs-3g-mk" && ./autogen.sh && ./configure --host="$TRIPLE" --prefix="$PREFIX" \
       --disable-shared --enable-static --disable-plugins --without-fuse \
-      CPPFLAGS="-I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" \
+      CPPFLAGS="-D_GNU_SOURCE=1 -include $WORK/mnt_compat.h" LDFLAGS="-static -L$PREFIX/lib" \
     && make -j"$JOBS" && make -C ntfsprogs mkntfs ) >"$WORK/mkntfs.log" 2>&1 || return 1
   check_flags "$WORK/ntfs-3g-mk/ntfsprogs/mkntfs" "label" && install_lib "$WORK/ntfs-3g-mk/ntfsprogs/mkntfs" libmkntfs.so
 }
@@ -231,6 +262,9 @@ if ! build_fuse3; then
   tail -n 60 "$WORK/fuse3.log" 2>/dev/null || true
   exit 0
 fi
+make_libpthread_stub || echo "::warning::libpthread stub failed"
+write_mnt_compat
+build_bzip2 || echo "::warning::bzip2 failed (see $WORK/bzip2.log); apfs-fuse will not build"
 for d in build_imgview build_ntfs3g build_mkntfs build_fuse2fs build_exfat build_hfsfuse build_apfsfuse; do
   $d || echo "::warning::$d failed (see $WORK/*.log); skipped"
 done

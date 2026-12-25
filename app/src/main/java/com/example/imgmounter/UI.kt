@@ -137,7 +137,15 @@ fun App(resumeTick: Int = 0) {
     var tab by remember { mutableIntStateOf(0) }
     var settings by remember { mutableStateOf(false) }
     var propsFor by remember { mutableStateOf<String?>(null) }
-    var path by remember { mutableStateOf("/sdcard") }
+    // Folders visited in Browse, newest last, so Back can retrace them.
+    var history by remember { mutableStateOf(listOf("/sdcard")) }
+    val path = history.last()
+    fun go(dir: String) { if (dir != history.last()) history = history + dir }
+    // Back never closes or minimizes the app: it returns to Browse, then to the previous folder.
+    // Registered before the screens below, so their own Back handlers (such as selection mode) run first.
+    androidx.activity.compose.BackHandler {
+        if (tab != 0) tab = 0 else if (history.size > 1) history = history.dropLast(1)
+    }
     var mounts by remember { mutableStateOf(listOf<Mount>()) }
     var busy by Operation.busy
     var pick by remember { mutableStateOf<String?>(null) }
@@ -206,8 +214,8 @@ fun App(resumeTick: Int = 0) {
             if (!storageOk && !askStorage) StorageBanner { grantStorage() }
             Box(Modifier.weight(1f)) {
                 when (tab) {
-                    0 -> Browse(path, clip, { clip = it }, { path = it }, { pick = it }, { b -> job { b() } })
-                    1 -> MountedList(mounts, onOpen = { path = disp(it); tab = 0 }) { m -> job { p -> p.begin("Unmounting…", "Unmount"); unmountImage(m) } }
+                    0 -> Browse(path, clip, { clip = it }, { go(it) }, { pick = it }, { b -> job { b() } })
+                    1 -> MountedList(mounts, onOpen = { go(disp(it)); tab = 0 }) { m -> job { p -> p.begin("Unmounting…", "Unmount"); unmountImage(m) } }
                     2 -> CreateScreen { file, bytes, fs, label, mnt, mode, src ->
                         job { p ->
                             if (mounts.any { it.file == realPath(file) }) "Unmount that image first"
@@ -312,7 +320,7 @@ fun App(resumeTick: Int = 0) {
             job { p ->
                 p.begin("Extracting…", "Extract files")
                 val r = extract7z(ctx.applicationInfo.nativeLibraryDir + "/lib7zz.so", f, nm, dest)
-                if (r.first) { path = extractDir(nm, dest); tab = 0 }
+                if (r.first) { go(extractDir(nm, dest)); tab = 0 }
                 r.second
             }
         }
