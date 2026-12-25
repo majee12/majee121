@@ -145,6 +145,16 @@ make_libc_stubs() {
   for l in rt pthread; do
     [ -f "$PREFIX/lib/lib$l.a" ] || "$AR" rcs "$PREFIX/lib/lib$l.a" "$WORK/stub.o" || return 1
   done
+  # libfuse logs through Android's liblog, which the NDK ships only as a shared library. Send it to stderr instead.
+  cat >"$WORK/log.c" <<'LOG'
+#include <stdarg.h>
+#include <stdio.h>
+int __android_log_vprint(int prio, const char *tag, const char *fmt, va_list ap) { (void)prio; (void)tag; return vfprintf(stderr, fmt, ap); }
+int __android_log_print(int prio, const char *tag, const char *fmt, ...) {
+  va_list ap; va_start(ap, fmt); int n = __android_log_vprint(prio, tag, fmt, ap); va_end(ap); return n;
+}
+LOG
+  "$CC" -fPIE -c "$WORK/log.c" -o "$WORK/log.o" && "$AR" rcs "$PREFIX/lib/liblog.a" "$WORK/log.o" || return 1
 }
 
 # hasmntopt is missing from bionic before API 26; ntfs-3g uses it.
@@ -152,6 +162,7 @@ write_mnt_compat() {
   cat >"$WORK/mnt_compat.h" <<'COMPAT'
 #include <mntent.h>
 #include <string.h>
+#include <strings.h>
 static inline char *imgmounter_hasmntopt(const struct mntent *m, const char *o) { return strstr(m->mnt_opts, o); }
 #define hasmntopt imgmounter_hasmntopt
 COMPAT
@@ -196,10 +207,11 @@ build_ntfs3g() {
 # --- e2fsprogs' fuse2fs (ext2/3/4): flags checked: -o ro
 build_fuse2fs() {
   fetch https://github.com/tytso/e2fsprogs.git v1.47.1 "$WORK/e2fsprogs" || return 1
+  write_mnt_compat
   ( cd "$WORK/e2fsprogs" && mkdir -p build && cd build && ../configure --host="$TRIPLE" --build=x86_64-pc-linux-gnu BUILD_CC=gcc --enable-fuse2fs \
       ac_cv_func_getrandom=no ac_cv_func_getentropy=no ac_cv_func_futimes=no \
       --disable-shared --enable-static --disable-uuidd --disable-defrag --disable-fsck \
-      CPPFLAGS="-I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" \
+      CFLAGS="$CFLAGS -include $WORK/mnt_compat.h" CPPFLAGS="-I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" LIBS="-llog" \
     && make -j"$JOBS" && make -C misc fuse2fs ) >"$WORK/fuse2fs.log" 2>&1 || return 1
   check_flags "$WORK/e2fsprogs/build/misc/fuse2fs" "-o" && install_lib "$WORK/e2fsprogs/build/misc/fuse2fs" libfuse2fs.so
 }
@@ -208,7 +220,7 @@ build_fuse2fs() {
 build_exfat() {
   fetch https://github.com/relan/exfat.git v1.4.0 "$WORK/exfat" || return 1
   ( cd "$WORK/exfat" && autoreconf -fi && PKG_CONFIG=pkg-config ./configure --host="$TRIPLE" \
-      CPPFLAGS="-I$PREFIX/include" LDFLAGS="-static -L$PREFIX/lib" LIBS="-lpthread -ldl" \
+      CPPFLAGS="-I$PREFIX/include" LDFLAGS="-static -L$PREFIX/lib" LIBS="-lpthread -ldl -llog" \
     && make -j"$JOBS" ) >"$WORK/exfat.log" 2>&1 || return 1
   check_flags "$WORK/exfat/fuse/mount.exfat-fuse" "-o" && install_lib "$WORK/exfat/fuse/mount.exfat-fuse" libexfatfuse.so
 }
@@ -218,7 +230,7 @@ build_hfsfuse() {
   fetch https://github.com/0x09/hfsfuse.git master "$WORK/hfsfuse" || return 1
   # Flags go in the environment: on make's command line they would replace the Makefile's own additions.
   ( cd "$WORK/hfsfuse" && make version \
-    && CFLAGS="$CFLAGS -I$PREFIX/include -I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" LDLIBS="-lpthread -ldl" \
+    && CFLAGS="$CFLAGS -DFUSE_USE_VERSION=35 -I$PREFIX/include -I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" LDLIBS="-lpthread -ldl -llog" \
        make CC="$CC" AR="$AR" RANLIB="$RANLIB" HAVE_FUSE3=yes hfsfuse ) >"$WORK/hfsfuse.log" 2>&1 || return 1
   check_flags "$WORK/hfsfuse/hfsfuse" "-o" && install_lib "$WORK/hfsfuse/hfsfuse" libhfsfuse.so
 }
@@ -239,7 +251,8 @@ build_apfsfuse() {
   git -C "$WORK/apfs-fuse" submodule update --init --depth 1 >"$WORK/apfs.log" 2>&1 || return 1
   ( cd "$WORK/apfs-fuse" && rm -rf build && mkdir build && cd build && cmake .. \
       -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API" \
-      -DCMAKE_EXE_LINKER_FLAGS="-static -L$PREFIX/lib" -DCMAKE_PREFIX_PATH="$PREFIX" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+      -DCMAKE_C_FLAGS="-fPIE -O2 -I$PREFIX/include" -DCMAKE_CXX_FLAGS="-fPIE -O2 -I$PREFIX/include" \
+      -DCMAKE_EXE_LINKER_FLAGS="-static -L$PREFIX/lib -llog" -DCMAKE_PREFIX_PATH="$PREFIX" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
       -DBZIP2_INCLUDE_DIR="$PREFIX/include" -DBZIP2_LIBRARIES="$PREFIX/lib/libbz2.a" \
     && make -j"$JOBS" ) >>"$WORK/apfs.log" 2>&1 || return 1
   local bin; bin="$(find "$WORK/apfs-fuse/build" -maxdepth 1 -name apfs-fuse -type f | head -1)"
