@@ -368,6 +368,7 @@ fun Browse(
     var sizing by remember(path) { mutableStateOf(true) }
     // Files are quick, so show them first; adding up folders can take a while.
     var editing by remember { mutableStateOf<String?>(null) }
+    var playingFile by remember { mutableStateOf<String?>(null) }
     var props by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(path, tick, Prefs.folderSizes) {
         sizing = Prefs.folderSizes
@@ -454,13 +455,13 @@ fun Browse(
                     )
                 ) {
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Badge(if (picked) Ic.Check else if (dir) Ic.Folder else if (img) Ic.Disc else Ic.File,
-                            if (picked) cs.primary else if (dir) Hue.Blue else if (img) Hue.Green else Hue.Slate)
+                        Badge(if (picked) Ic.Check else if (dir) Ic.Folder else FileKind.of(name).icon,
+                            if (picked) cs.primary else if (dir) Hue.Blue else FileKind.of(name).color)
                         Spacer(Modifier.width(14.dp))
                         val bytes = sizes[name]
                         Column(Modifier.weight(1f)) {
                             Text(name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(if (dir) "Folder" else if (img) "Disk image" else "File", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            Text(if (dir) "Folder" else FileKind.of(name).label, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                             // How big this folder is compared with the largest one here.
                             if (dir && bytes != null && biggest > 0) LinearProgressIndicator(
                                 progress = { (bytes.toFloat() / biggest).coerceIn(0f, 1f) },
@@ -493,6 +494,8 @@ fun Browse(
             }
             Spacer(Modifier.height(8.dp))
             if (items.none { it == fp.substringAfterLast('/') + "/" }) {
+                val kind = FileKind.of(fp)
+                if (kind == FileKind.Video || kind == FileKind.Audio) SheetAction(Ic.Play, "Play") { menu = null; playingFile = fp }
                 SheetAction(Ic.Edit, "Edit as text") { menu = null; editing = fp }
                 SheetAction(Ic.Disc, "Mount options") { menu = null; onPick(fp) }
                 SheetAction(Ic.File, "Image properties and partitions") { menu = null; props = fp }
@@ -506,6 +509,7 @@ fun Browse(
     }
 
     editing?.let { TextEditor(it) { editing = null; tick++ } }
+    playingFile?.let { MediaPlayerScreen(it) { playingFile = null } }
     props?.let { ImageProperties(it, { props = null }) { block -> doJob(block) } }
 
     when (dlg) {
