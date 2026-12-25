@@ -1,5 +1,7 @@
 package com.example.imgmounter
 
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.foundation.horizontalScroll
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -30,7 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +67,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         Drivers.nativeDir = applicationInfo.nativeLibraryDir
         Prefs.load(this)
+        Background.askNotifications(this)
+        if (Prefs.keepRunning) Background.startService(this)
         setContent {
             val dark = when (Prefs.theme) { "light" -> false; "dark" -> true; else -> isSystemInDarkTheme() }
             val ctx = LocalContext.current
@@ -81,11 +84,8 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
             }
             MaterialTheme(
-                colorScheme = cs,
-                shapes = Shapes(
-                    small = RoundedCornerShape(12.dp), medium = RoundedCornerShape(20.dp),
-                    large = RoundedCornerShape(28.dp), extraLarge = RoundedCornerShape(36.dp)
-                )
+                shapes = AppShapes,
+                colorScheme = cs
             ) { App(resumes.intValue) }
         }
     }
@@ -133,13 +133,13 @@ fun App(resumeTick: Int = 0) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
-    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val cs = MaterialTheme.colorScheme
     var tab by remember { mutableIntStateOf(0) }
     var settings by remember { mutableStateOf(false) }
+    var propsFor by remember { mutableStateOf<String?>(null) }
     var path by remember { mutableStateOf("/sdcard") }
     var mounts by remember { mutableStateOf(listOf<Mount>()) }
-    var busy by remember { mutableStateOf(false) }
+    var busy by Operation.busy
     var pick by remember { mutableStateOf<String?>(null) }
     var usb by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var usbFile by remember { mutableStateOf("") }
@@ -157,29 +157,41 @@ fun App(resumeTick: Int = 0) {
     fun grantStorage() = Storage.request(ctx) { legacyLauncher.launch(Storage.LEGACY) }
     var usbOn by remember { mutableStateOf(false) }
     fun refresh() = scope.launch { mounts = listMounts(); usb = usbStatus() ?: usb.takeIf { usbOn } }
-    val prog = remember { Prog() }
-    fun job(block: suspend (Prog) -> String) = scope.launch {
-        prog.reset(); busy = true; val msg = block(prog); busy = false
-        refresh(); snack.showSnackbar(msg)
+    val prog = Operation
+    fun job(block: suspend (Prog) -> String) = Background.scope.launch {
+        prog.reset(); busy = true
+        val msg = try { Background.working(ctx) { block(prog) } } finally { busy = false }
+        scope.launch { refresh(); snack.showSnackbar(msg) }
     }
     LaunchedEffect(Unit) { refresh() }
 
     if (settings) SettingsDialog { settings = false }
+    propsFor?.let { ImageProperties(it, { propsFor = null }) { block -> job { block() } } }
 
+    val wide = LocalConfiguration.current.screenWidthDp >= 720
+    val titles = listOf("Browse", "Mounted images", "Create image", "USB drive", "Flash drive")
+    val icons = listOf(Ic.Folder, Ic.Disc, Ic.Add, Ic.Usb, Ic.Flash)
+    fun select(i: Int) { tab = i; if (i == 1 || i == 3) refresh() }
+
+    Row(Modifier.fillMaxSize()) {
+    if (wide) SideBar(
+        listOf("Files and images", "${mounts.size} mounted", "New or format", "Share with a PC", "Write to a drive")
+            .mapIndexed { i, sub -> Triple(icons[i], titles[i], sub) }, tab
+    ) { select(it) }
     Scaffold(
-        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
+        modifier = Modifier.weight(1f),
         containerColor = cs.surface,
         topBar = {
-            LargeTopAppBar(
-                title = { Text(listOf("IMG Mounter", "Mounted images", "Create image", "USB drive", "Flash drive")[tab], fontWeight = FontWeight.SemiBold) },
-                actions = { TextButton({ settings = true }) { Text("Settings") } },
-                scrollBehavior = scroll,
-                colors = TopAppBarDefaults.largeTopAppBarColors(containerColor = cs.surface, scrolledContainerColor = cs.surfaceContainer)
+            TopAppBar(
+                title = { Text(titles[tab], fontWeight = FontWeight.SemiBold) },
+                navigationIcon = { if (!wide) Box(Modifier.padding(horizontal = 12.dp)) { TitleTile(icons[tab]) } },
+                actions = { FilledTonalButton({ settings = true }, Modifier.padding(end = 12.dp).pop()) { Text("Settings", fontWeight = FontWeight.Bold) } },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = cs.surface)
             )
         },
         snackbarHost = { SnackbarHost(snack) },
         bottomBar = {
-            NavigationBar(containerColor = cs.surfaceContainer) {
+            if (!wide) NavigationBar(containerColor = cs.surfaceContainer) {
                 NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Ic.Folder, null) }, label = { Text("Browse") })
                 NavigationBarItem(tab == 1, { tab = 1; refresh() }, { Icon(Ic.Disc, null) }, label = { Text("Mounted (${mounts.size})") })
                 NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Ic.Add, null) }, label = { Text("Create") })
@@ -189,21 +201,30 @@ fun App(resumeTick: Int = 0) {
         }
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            if (busy) ProgressCard(prog.label, prog.fraction)
+            if (busy && prog.title.isEmpty()) ProgressCard(prog.label, prog.fraction)
+            if (busy && prog.title.isNotEmpty()) OperationScreen(prog.title, prog.steps, prog.step, prog.label, prog.fraction)
             if (!storageOk && !askStorage) StorageBanner { grantStorage() }
             Box(Modifier.weight(1f)) {
                 when (tab) {
                     0 -> Browse(path, clip, { clip = it }, { path = it }, { pick = it }, { b -> job { b() } })
-                    1 -> MountedList(mounts, onOpen = { path = disp(it); tab = 0 }) { m -> job { unmountImage(m) } }
+                    1 -> MountedList(mounts, onOpen = { path = disp(it); tab = 0 }) { m -> job { p -> p.begin("Unmounting…", "Unmount"); unmountImage(m) } }
                     2 -> CreateScreen { file, bytes, fs, label, mnt, mode, src ->
                         job { p ->
                             if (mounts.any { it.file == realPath(file) }) "Unmount that image first"
                             else {
+                                when (mode) {
+                                    1 -> p.begin("Formatting…", "Format", "Finish")
+                                    2 -> p.begin("Creating…", "Pack folder", "Finish")
+                                    else -> p.begin("Creating…", "Write image", "Format", "Finish")
+                                }
                                 val r = when (mode) {
                                     1 -> formatExisting(file, fs, label)
-                                    2 -> packFolder(src, file, label) { f -> p.label = "Packing folder"; p.fraction = f }
-                                    else -> createImage(file, bytes, fs, label) { f -> p.label = "Writing image"; p.fraction = f }
+                                    2 -> packFolder(src, file, label) { f -> p.at(0, "Packing folder", f) }
+                                    else -> createImage(file, bytes, fs, label) { f ->
+                                        if (f < 1f) p.at(0, "Writing image", f) else p.at(1, "Formatting")
+                                    }
                                 }
+                                if (r.first) p.at(p.steps.lastIndex, "Finishing")
                                 if (r.first && mnt && fs != "raw") {
                                     val mt = when (fs) { "fat32" -> "vfat"; "ntfs" -> "ntfs3"; else -> fs }
                                     r.second + ". " + mountImage(file, 0L, "", false, mt, true).second
@@ -231,10 +252,12 @@ fun App(resumeTick: Int = 0) {
             }
         }
     }
+    }
 
     pick?.let { f ->
         MountDialog(f, onDismiss = { pick = null }, onUsb = { pick = null; usbFile = f; tab = 3 },
             onExtract = { extractFor = f; pick = null },
+            onProperties = { pick = null; propsFor = f },
             onBrowse = { part ->
                 pick = null
                 job {
@@ -244,7 +267,8 @@ fun App(resumeTick: Int = 0) {
             },
             onMount = { idx, part, ro, fs, vis ->
                 pick = null
-                job {
+                job { p ->
+                    p.begin("Mounting…", "Mount")
                     val r = mountImage(f, part?.offset ?: 0L, if (part != null) "_p${idx + 1}" else "", ro, fs, vis, part?.size ?: 0L)
                     if (r.first || !f.lowercase().endsWith(".iso")) r.second
                     else {
@@ -267,7 +291,11 @@ fun App(resumeTick: Int = 0) {
     hfsCopy?.let { items ->
         PathPicker("/sdcard", false, "Copy to…", { hfsCopy = null }) { dest ->
             hfsCopy = null
-            job { p -> val v = hfs; if (v == null) "Volume closed" else copyOut(v, items, dest) { f -> p.label = "Copying files"; p.fraction = f } }
+            job { p ->
+                val v = hfs
+                p.begin("Extracting…", "Copy files")
+                if (v == null) "Volume closed" else copyOut(v, items, dest) { f -> p.at(0, "Copying files", f) }
+            }
         }
     }
 
@@ -282,7 +310,7 @@ fun App(resumeTick: Int = 0) {
             extractFor = null
             val nm = f.substringAfterLast('/')
             job { p ->
-                p.label = "Extracting files"
+                p.begin("Extracting…", "Extract files")
                 val r = extract7z(ctx.applicationInfo.nativeLibraryDir + "/lib7zz.so", f, nm, dest)
                 if (r.first) { path = extractDir(nm, dest); tab = 0 }
                 r.second
@@ -331,6 +359,7 @@ fun Browse(
     var sizing by remember(path) { mutableStateOf(true) }
     // Files are quick, so show them first; adding up folders can take a while.
     var editing by remember { mutableStateOf<String?>(null) }
+    var props by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(path, tick, Prefs.folderSizes) {
         sizing = Prefs.folderSizes
         val files = entrySizes(path, false)
@@ -351,6 +380,9 @@ fun Browse(
     fun full(n: String) = path.trimEnd('/') + "/" + n.trimEnd('/')
     fun doJob(block: suspend () -> String) = onJob { val m = block(); tick++; m }
 
+    // Back leaves selection mode first.
+    androidx.activity.compose.BackHandler(sel.isNotEmpty()) { sel = emptySet() }
+
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth().padding(16.dp, 4.dp)) {
@@ -359,8 +391,12 @@ fun Browse(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton({ sel = emptySet() }) { Icon(Ic.Close, "Clear selection") }
                         Text("${sel.size} selected", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    }
+                    // Actions get their own row so the count isn't squeezed on narrow phones.
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         IconButton({ onClip(Clip(sel.toList(), false)); sel = emptySet() }) { Icon(Ic.Copy, "Copy") }
                         IconButton({ onClip(Clip(sel.toList(), true)); sel = emptySet() }) { Icon(Ic.Move, "Move") }
+                        IconButton({ sel = shown.map { full(it) }.toSet() }) { Icon(Ic.Check, "Select all") }
                         if (sel.size == 1) IconButton({ targets = sel.toList(); input = targets[0].substringAfterLast('/'); dlg = "rename" }) { Icon(Ic.Edit, "Rename") }
                         IconButton({ targets = sel.toList(); dlg = "delete" }) { Icon(Ic.Delete, "Delete", tint = cs.error) }
                     }
@@ -384,7 +420,7 @@ fun Browse(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("${c.items.size} to ${if (c.move) "move" else "copy"}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         TextButton({ onClip(null) }) { Text("Clear") }
-                        Button({ onClip(null); doJob { pasteItems(c.items, path, c.move) } }) { Text("Paste here") }
+                        Button({ onClip(null); doJob { Operation.begin(if (c.move) "Moving…" else "Copying…", "Transfer files"); pasteItems(c.items, path, c.move) } }) { Text("Paste here") }
                     }
                 }
             }
@@ -393,6 +429,7 @@ fun Browse(
             err?.let { item { Text(it, Modifier.padding(16.dp), color = cs.error) } }
             if (err == null && shown.isEmpty()) item { Text("Empty folder", Modifier.padding(16.dp), color = cs.onSurfaceVariant) }
             itemsIndexed(shown, key = { _, n -> n }) { i, n ->
+                val biggest = items.filter { it.endsWith("/") }.maxOfOrNull { sizes[it.trimEnd('/')] ?: 0L } ?: 0L
                 val dir = n.endsWith("/")
                 val name = n.trimEnd('/')
                 val fp = full(n)
@@ -402,21 +439,29 @@ fun Browse(
                 Surface(
                     shape = shape, color = if (picked) cs.secondaryContainer else cs.surfaceContainerHigh,
                     modifier = Modifier.fillMaxWidth().clip(shape).combinedClickable(
-                        onClick = { if (sel.isNotEmpty()) sel = if (picked) sel - fp else sel + fp else if (dir) onPath(fp) else if (name.substringAfterLast('.', "").lowercase() in TEXT_EXT) editing = fp else onPick(fp) },
-                        onLongClick = { if (sel.isNotEmpty()) sel = if (picked) sel - fp else sel + fp else menu = fp }
+                        // Tap: open a folder or show a file's action window. Hold: start or extend a selection.
+                        onClick = { if (sel.isNotEmpty()) sel = if (picked) sel - fp else sel + fp else if (dir) onPath(fp) else menu = fp },
+                        onLongClick = { sel = if (picked) sel - fp else sel + fp }
                     )
                 ) {
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Badge(if (picked) Ic.Check else if (dir) Ic.Folder else if (img) Ic.Disc else Ic.File,
                             if (picked) cs.primary else if (dir) Hue.Blue else if (img) Hue.Green else Hue.Slate)
                         Spacer(Modifier.width(14.dp))
+                        val bytes = sizes[name]
                         Column(Modifier.weight(1f)) {
-                            Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val kind = if (dir) "Folder" else if (img) "Disk image" else "File"
-                            val size = sizes[name]?.let { human(it) } ?: if (dir && sizing && Prefs.folderSizes) "Calculating…" else null
-                            Text(if (size == null) kind else "$kind · $size", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            Text(name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (dir) "Folder" else if (img) "Disk image" else "File", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            // How big this folder is compared with the largest one here.
+                            if (dir && bytes != null && biggest > 0) LinearProgressIndicator(
+                                progress = { (bytes.toFloat() / biggest).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 12.dp).height(6.dp),
+                                color = cs.primary, trackColor = cs.surfaceContainerHighest, strokeCap = StrokeCap.Round
+                            )
                         }
-                        if (img && sel.isEmpty()) Pill("Mount", cs.primaryContainer, cs.onPrimaryContainer)
+                        Spacer(Modifier.width(8.dp))
+                        if (bytes != null) Pill(human(bytes), if (dir) cs.primaryContainer else cs.surfaceContainerHighest, if (dir) cs.onPrimaryContainer else cs.onSurface)
+                        else if (dir && sizing && Prefs.folderSizes) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     }
                 }
             }
@@ -438,10 +483,10 @@ fun Browse(
                 Text(fp.substringBeforeLast('/'), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.height(8.dp))
-            SheetAction(Ic.Check, "Select") { menu = null; sel = sel + fp }
             if (items.none { it == fp.substringAfterLast('/') + "/" }) {
                 SheetAction(Ic.Edit, "Edit as text") { menu = null; editing = fp }
                 SheetAction(Ic.Disc, "Mount options") { menu = null; onPick(fp) }
+                SheetAction(Ic.File, "Image properties and partitions") { menu = null; props = fp }
             }
             SheetAction(Ic.Copy, "Copy") { menu = null; onClip(Clip(listOf(fp), false)) }
             SheetAction(Ic.Move, "Move") { menu = null; onClip(Clip(listOf(fp), true)) }
@@ -452,6 +497,7 @@ fun Browse(
     }
 
     editing?.let { TextEditor(it) { editing = null; tick++ } }
+    props?.let { ImageProperties(it, { props = null }) { block -> doJob(block) } }
 
     when (dlg) {
         "newfile" -> CleanDialog(Ic.File, cs.primary, "New text file", { dlg = "" }, "Create", cs.primary, {
@@ -509,21 +555,10 @@ fun MountedList(mounts: List<Mount>, onOpen: (String) -> Unit, onUnmount: (Mount
     }
 }
 
-@Composable
-private fun PartRow(title: String, sub: String, selected: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
-        RadioButton(selected, onClick)
-        Column {
-            Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MountDialog(
-    file: String, onDismiss: () -> Unit, onUsb: () -> Unit, onExtract: () -> Unit, onBrowse: (Part?) -> Unit,
+    file: String, onDismiss: () -> Unit, onUsb: () -> Unit, onExtract: () -> Unit, onBrowse: (Part?) -> Unit, onProperties: () -> Unit,
     onMount: (Int, Part?, Boolean, String, Boolean) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
@@ -537,6 +572,8 @@ fun MountDialog(
     val eff = if (fs == "auto") (part?.fs?.takeIf { it != "unknown" } ?: "auto") else fs
     AlertDialog(
         onDismissRequest = onDismiss, shape = RoundedCornerShape(32.dp), containerColor = cs.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 760.dp),
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         title = {
             Column {
                 Text("Mount image")
@@ -545,7 +582,7 @@ fun MountDialog(
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Partition", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                Text("Volumes", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 val ps = parts
                 if (ps == null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -553,19 +590,29 @@ fun MountDialog(
                         Spacer(Modifier.width(10.dp)); Text("Reading partition table…")
                     }
                 } else {
-                    PartRow("Whole image", if (ps.isEmpty()) "No partition table found" else "Ignore partitions", sel == -1) { sel = -1 }
-                    ps.forEachIndexed { i, p -> PartRow(p.label, "${human(p.size)} · ${p.fs}", sel == i) { sel = i } }
+                    PopChip(sel == -1, { sel = -1 }, { Text(if (ps.isEmpty()) "Whole image (no partition table)" else "Whole image") })
+                    if (ps.isNotEmpty()) VolumeBar(ps, sel) { sel = it }
+                    ps.getOrNull(sel)?.let { p ->
+                        Column {
+                            Text("Partition ${sel + 1}", style = MaterialTheme.typography.titleLarge)
+                            DetailRow("Name", p.label)
+                            DetailRow("Size", human(p.size))
+                            DetailRow("File system", if (p.fs == "unknown") "Not recognised" else p.fs.uppercase())
+                            DetailRow("Starts at", human(p.offset))
+                        }
+                    }
                 }
                 Text("Filesystem", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("auto", "iso9660", "udf", "ext4", "vfat", "exfat", "ntfs3", "hfsplus", "hfs").forEach {
-                        FilterChip(fs == it, { fs = it }, { Text(it) })
+                        PopChip(fs == it, { fs = it }, { Text(it) })
                     }
                 }
                 if (eff in setOf("hfsplus", "hfs"))
                     Text("HFS+ needs kernel support. If mounting fails, use Extract (read-only copy).", style = MaterialTheme.typography.bodySmall, color = cs.primary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton({ onBrowse(part) }) { Text("Browse (no mount)") }
+                    OutlinedButton(onProperties) { Text("Properties and format") }
                     OutlinedButton(onExtract) { Text("Extract") }
                     OutlinedButton(onUsb) { Text("Share over USB") }
                 }
@@ -635,35 +682,58 @@ fun PathPicker(start: String, pickFile: Boolean, title: String? = null, onDismis
     var mkOpen by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var note by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(cur, tick) { val (l, e) = listDir(cur); items = l.filter { it.endsWith("/") || pickFile }; err = e }
+    LaunchedEffect(cur, tick, Prefs.showHidden) {
+        val (l, e) = listDir(cur)
+        items = l.filter { (it.endsWith("/") || pickFile) && (Prefs.showHidden || !it.startsWith(".")) }
+            .sortedByDescending { it.endsWith("/") }
+        err = e
+    }
     val imgExt = setOf("img", "iso", "raw", "dmg", "sqsh", "squashfs")
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = cs.surfaceContainerHigh) {
         Column(Modifier.fillMaxWidth().height(sheetHeight)) {
-            Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton({ cur = cur.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }; note = null }) { Icon(Ic.Up, "Up") }
-                Column(Modifier.weight(1f)) {
-                    Text(title ?: if (pickFile) "Choose an image" else "Choose a folder", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-                    Text(cur, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                TitleTile(if (pickFile) Ic.Disc else Ic.Folder)
+                Spacer(Modifier.width(14.dp))
+                Text(title ?: if (pickFile) "Choose an image" else "Choose a folder", Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                if (!pickFile) FilledTonalIconButton({ newName = ""; mkOpen = true }, Modifier.pop()) { Icon(Ic.NewFolder, "New folder") }
+            }
+            // Where you are: one pill per folder in the path. Tap any of them to go back to it.
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalIconButton({ cur = cur.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }; note = null }, Modifier.pop()) { Icon(Ic.Up, "Up") }
+                PopChip(cur == "/sdcard", { cur = "/sdcard"; note = null }, { Text("Internal") })
+                val inside = cur == "/sdcard" || cur.startsWith("/sdcard/")
+                val root = if (inside) "/sdcard" else ""
+                var walk = root
+                cur.removePrefix(root).split('/').filter { it.isNotEmpty() }.forEach { part ->
+                    walk = "$walk/$part"
+                    val target = walk
+                    PopChip(cur == target, { cur = target; note = null }, { Text(part, maxLines = 1) })
                 }
-                if (!pickFile) IconButton({ newName = ""; mkOpen = true }) { Icon(Ic.NewFolder, "New folder") }
-                TextButton({ cur = "/sdcard"; note = null }) { Text("Internal") }
             }
             note?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant) }
-            HorizontalDivider(color = cs.outlineVariant)
-            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 err?.let { item { Text(it, Modifier.padding(16.dp), color = cs.error) } }
-                if (err == null && items.isEmpty()) item { Text(if (pickFile) "Nothing here" else "No subfolders. Use + to create one.", Modifier.padding(16.dp), color = cs.onSurfaceVariant) }
-                itemsIndexed(items, key = { _, n -> n }) { _, n ->
+                if (err == null && items.isEmpty()) item { Text(if (pickFile) "Nothing here" else "No subfolders. Use the new folder button to create one.", Modifier.padding(16.dp), color = cs.onSurfaceVariant) }
+                itemsIndexed(items, key = { _, n -> n }) { i, n ->
                     val dir = n.endsWith("/")
                     val nm = n.trimEnd('/')
                     val fp = cur.trimEnd('/') + "/" + nm
                     val img = nm.substringAfterLast('.', "").lowercase() in imgExt
-                    ListItem(
-                        headlineContent = { Text(nm, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        leadingContent = { Icon(if (dir) Ic.Folder else if (img) Ic.Disc else Ic.File, null, tint = if (dir) Hue.Blue else if (img) Hue.Green else Hue.Slate) },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable { if (dir) { cur = fp; note = null } else onPick(fp) }
-                    )
+                    Surface(
+                        onClick = { if (dir) { cur = fp; note = null } else onPick(fp) },
+                        shape = segShape(i, items.size), color = cs.surfaceContainerHighest,
+                        modifier = Modifier.fillMaxWidth().pop()
+                    ) {
+                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Badge(if (dir) Ic.Folder else if (img) Ic.Disc else Ic.File, if (dir) Hue.Blue else if (img) Hue.Green else Hue.Slate)
+                            Spacer(Modifier.width(14.dp))
+                            Text(nm, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
             }
             if (!pickFile) Button({ onPick(cur) }, Modifier.fillMaxWidth().padding(16.dp).height(52.dp)) { Text("Use this folder") }
@@ -680,11 +750,16 @@ fun PathPicker(start: String, pickFile: Boolean, title: String? = null, onDismis
 @Composable
 fun PathField(value: String, label: String, pickFile: Boolean, onChange: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    Box {
-        OutlinedTextField(value, {}, readOnly = true, singleLine = true, label = { Text(label) },
-            placeholder = { Text("Tap to choose") },
-            trailingIcon = { Icon(if (pickFile) Ic.Disc else Ic.Folder, null) }, modifier = Modifier.fillMaxWidth())
-        Box(Modifier.matchParentSize().clickable { open = true })
+    val cs = MaterialTheme.colorScheme
+    Surface(onClick = { open = true }, shape = RoundedCornerShape(24.dp), color = cs.surfaceContainerHighest, modifier = Modifier.fillMaxWidth().pop()) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Badge(if (pickFile) Ic.Disc else Ic.Folder, if (pickFile) Hue.Green else Hue.Blue)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                Text(value.ifBlank { "Tap to choose" }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
     if (open) PathPicker(
         if (pickFile) value.substringBeforeLast('/', "/sdcard").ifBlank { "/sdcard" } else value.ifBlank { "/sdcard" },
@@ -714,9 +789,9 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
     val eff = if (mode == 2) "hfsplus" else fs
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(mode == 0, { mode = 0 }, { Text("New image") })
-            FilterChip(mode == 1, { mode = 1 }, { Text("Format existing") })
-            FilterChip(mode == 2, { mode = 2 }, { Text("From folder (HFS+)") })
+            PopChip(mode == 0, { mode = 0 }, { Text("New image") })
+            PopChip(mode == 1, { mode = 1 }, { Text("Format existing") })
+            PopChip(mode == 2, { mode = 2 }, { Text("From folder (HFS+)") })
         }
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -741,8 +816,8 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(size, { size = it }, label = { Text("Size") }, singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                            FilterChip(!gb, { gb = false }, { Text("MB") })
-                            FilterChip(gb, { gb = true }, { Text("GB") })
+                            PopChip(!gb, { gb = false }, { Text("MB") })
+                            PopChip(gb, { gb = true }, { Text("GB") })
                         }
                     }
                 }
@@ -755,7 +830,7 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
                 }
                 if (mode == 2) Text("HFS+ (macOS), written by the app's own engine. No kernel driver needed to create it.", style = MaterialTheme.typography.bodyMedium)
                 else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    types.forEach { (id, text) -> FilterChip(fs == id, { fs = id }, { Text(text) }) }
+                    types.forEach { (id, text) -> PopChip(fs == id, { fs = id }, { Text(text) }) }
                 }
                 if (eff == "hfsplus") Text("Built-in formatter (experimental). Check the result with fsck.hfsplus or on a Mac before trusting it.", style = MaterialTheme.typography.bodySmall, color = cs.primary)
                 if (eff != "raw") OutlinedTextField(label, { label = it }, label = { Text("Volume name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -787,7 +862,7 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
                     }
                 }
             },
-            modifier = Modifier.fillMaxWidth().height(56.dp)
+            modifier = Modifier.fillMaxWidth().height(56.dp).pop()
         ) { Text(listOf("Create image", "Format image", "Pack folder into image")[mode]) }
     }
     if (confirm) CleanDialog(Ic.Delete, cs.error, "Erase this image?", { confirm = false }, "Format", cs.error, {
@@ -836,11 +911,14 @@ fun UsbScreen(
                 Text("USB method", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("auto" to "Auto", "setprop" to "setprop", "configfs" to "configfs", "legacy" to "Legacy").forEach { (id, t) ->
-                        FilterChip(mode == id, { mode = id }, { Text(t) })
+                        PopChip(mode == id, { mode = id }, { Text(t) })
                     }
                 }
-                if (rw) Text("Eject the drive safely on the computer before stopping, and don't use the image on the phone meanwhile.", style = MaterialTheme.typography.bodySmall, color = cs.error)
-                Button({ onStart(!rw, cd, mode) }, enabled = file.isNotBlank() && status == null, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text("Start sharing") }
+                if (rw) Text(
+                    "Before unplugging: eject the drive on the PC and wait until it says it's safe. Pulling the cable during a write can corrupt files. NTFS copes with this better than exFAT or FAT32.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error
+                )
+                Button({ onStart(!rw, cd, mode) }, enabled = file.isNotBlank() && status == null, modifier = Modifier.fillMaxWidth().height(56.dp).pop()) { Text("Start sharing") }
                 OutlinedButton(onDiag, modifier = Modifier.fillMaxWidth()) { Text("Run diagnostics") }
             }
         }

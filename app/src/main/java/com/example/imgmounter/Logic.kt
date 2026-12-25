@@ -233,7 +233,10 @@ suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs:
 suspend fun unmountImage(m: Mount): String {
     val nm = m.mp.substringAfterLast('/')
     val s = "for BT in $BIND_LIST; do umount -l \"\$BT/$nm\" 2>/dev/null; done; " +
-        "umount ${q(m.mp)} || umount -l ${q(m.mp)}; umount -l ${q("/mnt/imgview/$nm")} 2>/dev/null; rmdir ${q("/mnt/imgview/$nm")} 2>/dev/null; losetup -d ${m.dev} 2>/dev/null; rmdir ${q(m.mp)}; echo done"
+        "umount ${q(m.mp)} || umount -l ${q(m.mp)}; " +
+        // Remove any further copies stacked on the same folder.
+        "for i in 1 2 3 4 5 6; do grep -qF ${q(" " + m.mp + " ")} /proc/mounts || break; umount -l ${q(m.mp)} || break; done; " +
+        "umount -l ${q("/mnt/imgview/$nm")} 2>/dev/null; rmdir ${q("/mnt/imgview/$nm")} 2>/dev/null; losetup -d ${m.dev} 2>/dev/null; rmdir ${q(m.mp)}; echo done"
     val (_, o) = Root.run(ns(s))
     return if (o.endsWith("done")) "Unmounted ${disp(m.mp)}" else o
 }
@@ -245,7 +248,7 @@ suspend fun listMounts(): List<Mount> {
     return o.lines().mapNotNull {
         val p = it.split("|")
         if (p.size >= 4) Mount(p[0], p[1], p[2], p[3]) else null
-    }
+    }.distinctBy { it.mp } // A bind onto another view of the same folder can stack a second entry on one mount point.
 }
 
 /** Fallback for filesystems the kernel can't mount (HFS+): extract with bundled 7-Zip (handles GPT/APM wrappers). */

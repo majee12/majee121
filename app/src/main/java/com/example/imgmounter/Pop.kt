@@ -36,8 +36,8 @@ val AppShapes = Shapes(
 fun Modifier.pop(): Modifier = composed {
     var down by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        if (down) 0.9f else 1f,
-        spring(dampingRatio = Spring.DampingRatioHighBouncy, stiffness = Spring.StiffnessMedium), label = "pop"
+        if (down) 0.97f else 1f,
+        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium), label = "pop"
     )
     graphicsLayer { scaleX = scale; scaleY = scale }.pointerInput(Unit) {
         awaitEachGesture {
