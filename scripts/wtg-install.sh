@@ -98,7 +98,17 @@ if [ -n "$BCD_TPL" ]; then
   run cp "$BCD_TPL" "$MNT_ESP/EFI/Microsoft/Boot/BCD"
   run python3 "$SCRIPT_DIR/bcd-retarget.py" "$MNT_ESP/EFI/Microsoft/Boot/BCD" "$DISK"
 else
-  echo "! no --bcd-template given: the drive will NOT boot until a BCD is provided (step 5 skipped)" >&2
+  # No template: generate the store for this drive's own disk and partition GUIDs.
+  guid_of() { sgdisk "$@" "$DISK" | awk -F': ' '/unique GUID|Disk identifier/ { split($2, a, " "); print a[1]; exit }'; }
+  if [ "$YES" -eq 1 ]; then
+    command -v gcc >/dev/null || { echo "gcc is needed to build mkbcd" >&2; exit 1; }
+    MKBCD="$(mktemp)"
+    gcc -O2 -o "$MKBCD" "$SCRIPT_DIR/../native/mkbcd/mkbcd.c"
+    "$MKBCD" "$MNT_ESP/EFI/Microsoft/Boot/BCD" "$(guid_of -p)" "$(guid_of -i 1)" "$(guid_of -i 3)"
+    rm -f "$MKBCD"
+  else
+    echo "+ mkbcd $MNT_ESP/EFI/Microsoft/Boot/BCD <disk guid> <EFI guid> <Windows guid>"
+  fi
 fi
 
 # ---- 6. portable mode: Windows treats the drive as removable, and doesn't keep state on the host

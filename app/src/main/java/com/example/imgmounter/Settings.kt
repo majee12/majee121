@@ -34,7 +34,7 @@ object Prefs {
         showHidden = p.getBoolean("hidden", true)
         foldersFirst = p.getBoolean("folders_first", true)
         sortBySize = p.getBoolean("sort_size", false)
-        folderSizes = p.getBoolean("folder_sizes_v2", true)
+        folderSizes = p.getBoolean("folder_sizes", true)
         writable = p.getBoolean("writable", false)
         keepRunning = p.getBoolean("keep_running", false)
     }
@@ -42,7 +42,7 @@ object Prefs {
     fun save() {
         store?.edit()?.putString("theme", theme)?.putBoolean("dynamic", dynamicColor)?.putBoolean("black", black)
             ?.putBoolean("hidden", showHidden)?.putBoolean("folders_first", foldersFirst)?.putBoolean("sort_size", sortBySize)
-            ?.putBoolean("folder_sizes_v2", folderSizes)?.putBoolean("writable", writable)
+            ?.putBoolean("folder_sizes", folderSizes)?.putBoolean("writable", writable)
             ?.putBoolean("keep_running", keepRunning)?.apply()
     }
 }
