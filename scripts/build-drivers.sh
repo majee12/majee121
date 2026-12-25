@@ -163,6 +163,12 @@ write_mnt_compat() {
 #include <mntent.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
+#ifndef S_IEXEC
+#define S_IREAD S_IRUSR
+#define S_IWRITE S_IWUSR
+#define S_IEXEC S_IXUSR
+#endif
 static inline char *imgmounter_hasmntopt(const struct mntent *m, const char *o) { return strstr(m->mnt_opts, o); }
 #define hasmntopt imgmounter_hasmntopt
 COMPAT
@@ -208,11 +214,16 @@ build_ntfs3g() {
 build_fuse2fs() {
   fetch https://github.com/tytso/e2fsprogs.git v1.47.1 "$WORK/e2fsprogs" || return 1
   write_mnt_compat
+  cat >"$WORK/e2-cc" <<WRAP
+#!/bin/sh
+exec "$CC" -include "$WORK/mnt_compat.h" "\$@"
+WRAP
+  chmod +x "$WORK/e2-cc"
   ( cd "$WORK/e2fsprogs" && mkdir -p build && cd build && ../configure --host="$TRIPLE" --build=x86_64-pc-linux-gnu BUILD_CC=gcc --enable-fuse2fs \
       ac_cv_func_getrandom=no ac_cv_func_getentropy=no ac_cv_func_futimes=no \
       --disable-shared --enable-static --disable-uuidd --disable-defrag --disable-fsck \
       CPPFLAGS="-I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" LIBS="-llog" \
-    && make -j"$JOBS" CFLAGS="$CFLAGS -include $WORK/mnt_compat.h" && make -C misc fuse2fs CFLAGS="$CFLAGS -include $WORK/mnt_compat.h" ) >"$WORK/fuse2fs.log" 2>&1 || return 1
+    && make -j"$JOBS" CC="$WORK/e2-cc" && make -C misc fuse2fs CC="$WORK/e2-cc" ) >"$WORK/fuse2fs.log" 2>&1 || return 1
   check_flags "$WORK/e2fsprogs/build/misc/fuse2fs" "-o" && install_lib "$WORK/e2fsprogs/build/misc/fuse2fs" libfuse2fs.so
 }
 
@@ -230,15 +241,18 @@ build_hfsfuse() {
   fetch https://github.com/0x09/hfsfuse.git master "$WORK/hfsfuse" || return 1
   cat >"$WORK/hfs-cc" <<WRAP
 #!/bin/sh
-for a in "\$@"; do [ "\$a" = -c ] && exec "$CC" "\$@" -UFUSE_USE_VERSION -DFUSE_USE_VERSION=35; done
-exec "$CC" "\$@" -UFUSE_USE_VERSION -DFUSE_USE_VERSION=35 -lfuse3 -llog -lpthread -ldl
+version="-UFUSE_USE_VERSION -DFUSE_USE_VERSION=35"
+for a in "\$@"; do
+  case "\$a" in -c|-E) exec "$CC" "\$@" \$version ;; -shared) exec "$CC" "\$@" ;; esac
+done
+exec "$CC" -static "\$@" \$version -lfuse3 -llog -lpthread -ldl
 WRAP
   chmod +x "$WORK/hfs-cc"
   cp "$PREFIX/lib/libfuse3.a" "$PREFIX/lib/libfuse.a"
   # Flags go in the environment: on make's command line they would replace the Makefile's own additions.
   ( cd "$WORK/hfsfuse" && make version \
-    && CFLAGS="$CFLAGS -DFUSE_USE_VERSION=35 -I$PREFIX/include -I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" LDLIBS="-lpthread -ldl -llog" \
-       make CC="$WORK/hfs-cc" AR="$AR" RANLIB="$RANLIB" HAVE_FUSE3=yes hfsfuse ) >"$WORK/hfsfuse.log" 2>&1 || return 1
+    && CFLAGS="$CFLAGS -DFUSE_USE_VERSION=35 -I$PREFIX/include -I$PREFIX/include/fuse3" LDFLAGS="-L$PREFIX/lib" LDLIBS="-lpthread -ldl -llog" \
+       make CC="$WORK/hfs-cc" LD="$(dirname "$AR")/ld.lld" AR="$AR" RANLIB="$RANLIB" HAVE_FUSE3=yes hfsfuse ) >"$WORK/hfsfuse.log" 2>&1 || return 1
   check_flags "$WORK/hfsfuse/hfsfuse" "-o" && install_lib "$WORK/hfsfuse/hfsfuse" libhfsfuse.so
 }
 # The NDK has zlib but no bzip2, which apfs-fuse needs.
