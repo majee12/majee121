@@ -198,7 +198,7 @@ build_ntfs3g() {
   fetch https://github.com/tuxera/ntfs-3g.git 2022.10.3 "$WORK/ntfs-3g" || return 1
   write_mnt_compat
   ( cd "$WORK/ntfs-3g" && ./autogen.sh && ./configure --host="$TRIPLE" --prefix="$PREFIX" \
-      --disable-shared --enable-static --disable-ntfsprogs --disable-plugins --with-fuse=internal \
+      --disable-shared --enable-static --disable-ntfsprogs --disable-plugins --with-fuse=internal ac_cv_func_ffs=yes \
       CFLAGS="$CFLAGS -include $WORK/mnt_compat.h" CPPFLAGS="-I$PREFIX/include/fuse3" LDFLAGS="-L$PREFIX/lib" \
     && make -j"$JOBS" && make -C src ntfs-3g ) >"$WORK/ntfs3g.log" 2>&1 || return 1
   check_flags "$WORK/ntfs-3g/src/ntfs-3g" "windows_names" && install_lib "$WORK/ntfs-3g/src/ntfs-3g" libntfs3g.so
@@ -211,8 +211,8 @@ build_fuse2fs() {
   ( cd "$WORK/e2fsprogs" && mkdir -p build && cd build && ../configure --host="$TRIPLE" --build=x86_64-pc-linux-gnu BUILD_CC=gcc --enable-fuse2fs \
       ac_cv_func_getrandom=no ac_cv_func_getentropy=no ac_cv_func_futimes=no \
       --disable-shared --enable-static --disable-uuidd --disable-defrag --disable-fsck \
-      CFLAGS="$CFLAGS -include $WORK/mnt_compat.h" CPPFLAGS="-I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" LIBS="-llog" \
-    && make -j"$JOBS" && make -C misc fuse2fs ) >"$WORK/fuse2fs.log" 2>&1 || return 1
+      CPPFLAGS="-I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" LIBS="-llog" \
+    && make -j"$JOBS" CFLAGS="$CFLAGS -include $WORK/mnt_compat.h" && make -C misc fuse2fs CFLAGS="$CFLAGS -include $WORK/mnt_compat.h" ) >"$WORK/fuse2fs.log" 2>&1 || return 1
   check_flags "$WORK/e2fsprogs/build/misc/fuse2fs" "-o" && install_lib "$WORK/e2fsprogs/build/misc/fuse2fs" libfuse2fs.so
 }
 
@@ -228,10 +228,17 @@ build_exfat() {
 # --- HFS+ (hfsfuse) and APFS (apfs-fuse): built best-effort; both are read-only projects.
 build_hfsfuse() {
   fetch https://github.com/0x09/hfsfuse.git master "$WORK/hfsfuse" || return 1
+  cat >"$WORK/hfs-cc" <<WRAP
+#!/bin/sh
+for a in "\$@"; do [ "\$a" = -c ] && exec "$CC" "\$@" -UFUSE_USE_VERSION -DFUSE_USE_VERSION=35; done
+exec "$CC" "\$@" -UFUSE_USE_VERSION -DFUSE_USE_VERSION=35 -lfuse3 -llog -lpthread -ldl
+WRAP
+  chmod +x "$WORK/hfs-cc"
+  cp "$PREFIX/lib/libfuse3.a" "$PREFIX/lib/libfuse.a"
   # Flags go in the environment: on make's command line they would replace the Makefile's own additions.
   ( cd "$WORK/hfsfuse" && make version \
     && CFLAGS="$CFLAGS -DFUSE_USE_VERSION=35 -I$PREFIX/include -I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" LDLIBS="-lpthread -ldl -llog" \
-       make CC="$CC" AR="$AR" RANLIB="$RANLIB" HAVE_FUSE3=yes hfsfuse ) >"$WORK/hfsfuse.log" 2>&1 || return 1
+       make CC="$WORK/hfs-cc" AR="$AR" RANLIB="$RANLIB" HAVE_FUSE3=yes hfsfuse ) >"$WORK/hfsfuse.log" 2>&1 || return 1
   check_flags "$WORK/hfsfuse/hfsfuse" "-o" && install_lib "$WORK/hfsfuse/hfsfuse" libhfsfuse.so
 }
 # The NDK has zlib but no bzip2, which apfs-fuse needs.
@@ -253,6 +260,7 @@ build_apfsfuse() {
       -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API" \
       -DCMAKE_C_FLAGS="-fPIE -O2 -I$PREFIX/include" -DCMAKE_CXX_FLAGS="-fPIE -O2 -I$PREFIX/include" \
       -DCMAKE_EXE_LINKER_FLAGS="-static -L$PREFIX/lib -llog" -DCMAKE_PREFIX_PATH="$PREFIX" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+      -DCMAKE_CXX_STANDARD_LIBRARIES="-latomic -lm -ldl -llog" -DCMAKE_C_STANDARD_LIBRARIES="-latomic -lm -ldl -llog" \
       -DBZIP2_INCLUDE_DIR="$PREFIX/include" -DBZIP2_LIBRARIES="$PREFIX/lib/libbz2.a" \
     && make -j"$JOBS" ) >>"$WORK/apfs.log" 2>&1 || return 1
   local bin; bin="$(find "$WORK/apfs-fuse/build" -maxdepth 1 -name apfs-fuse -type f | head -1)"
@@ -264,7 +272,7 @@ build_mkntfs() {
   fetch https://github.com/tuxera/ntfs-3g.git 2022.10.3 "$WORK/ntfs-3g-mk" || return 1
   write_mnt_compat
   ( cd "$WORK/ntfs-3g-mk" && ./autogen.sh && ./configure --host="$TRIPLE" --prefix="$PREFIX" \
-      --disable-shared --enable-static --disable-plugins --without-fuse \
+      --disable-shared --enable-static --disable-plugins --without-fuse ac_cv_func_ffs=yes \
       CFLAGS="$CFLAGS -include $WORK/mnt_compat.h" CPPFLAGS="-I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" \
     && make -j"$JOBS" && make -C ntfsprogs mkntfs ) >"$WORK/mkntfs.log" 2>&1 || return 1
   check_flags "$WORK/ntfs-3g-mk/ntfsprogs/mkntfs" "label" && install_lib "$WORK/ntfs-3g-mk/ntfsprogs/mkntfs" libmkntfs.so
