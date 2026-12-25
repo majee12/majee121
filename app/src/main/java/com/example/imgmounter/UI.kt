@@ -369,6 +369,7 @@ fun Browse(
     // Files are quick, so show them first; adding up folders can take a while.
     var editing by remember { mutableStateOf<String?>(null) }
     var playingFile by remember { mutableStateOf<String?>(null) }
+    var viewing by remember { mutableStateOf<String?>(null) }
     var props by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(path, tick, Prefs.folderSizes) {
         sizing = Prefs.folderSizes
@@ -465,7 +466,7 @@ fun Browse(
                             // How big this folder is compared with the largest one here.
                             if (dir && bytes != null && biggest > 0) LinearProgressIndicator(
                                 progress = { (bytes.toFloat() / biggest).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 12.dp).height(6.dp),
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 12.dp).height(2.dp),
                                 color = cs.primary, trackColor = cs.surfaceContainerHighest, strokeCap = StrokeCap.Round
                             )
                         }
@@ -496,6 +497,7 @@ fun Browse(
             if (items.none { it == fp.substringAfterLast('/') + "/" }) {
                 val kind = FileKind.of(fp)
                 if (kind == FileKind.Video || kind == FileKind.Audio) SheetAction(Ic.Play, "Play") { menu = null; playingFile = fp }
+                if (kind == FileKind.Photo) SheetAction(Ic.Photo, "View") { menu = null; viewing = fp }
                 SheetAction(Ic.Edit, "Edit as text") { menu = null; editing = fp }
                 SheetAction(Ic.Disc, "Mount options") { menu = null; onPick(fp) }
                 SheetAction(Ic.File, "Image properties and partitions") { menu = null; props = fp }
@@ -510,6 +512,10 @@ fun Browse(
 
     editing?.let { TextEditor(it) { editing = null; tick++ } }
     playingFile?.let { MediaPlayerScreen(it) { playingFile = null } }
+    viewing?.let { first ->
+        val photos = shown.filter { !it.endsWith("/") && FileKind.of(it) == FileKind.Photo }.map { full(it) }
+        PhotoViewer(first, photos) { viewing = null }
+    }
     props?.let { ImageProperties(it, { props = null }) { block -> doJob(block) } }
 
     when (dlg) {
