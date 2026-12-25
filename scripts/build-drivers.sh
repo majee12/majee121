@@ -303,5 +303,24 @@ fi
 for d in build_imgview build_ntfs3g build_mkntfs build_fuse2fs build_exfat build_hfsfuse build_apfsfuse; do
   $d || echo "::warning::$d failed (see $WORK/*.log); skipped"
 done
+# --- direct Windows install: our BCD writer, and wimlib linked against the libntfs-3g that mkntfs built
+build_mkbcd() {
+  "$CC" $CFLAGS -static "$ROOT/native/mkbcd/mkbcd.c" -o "$WORK/mkbcd" >"$WORK/mkbcd.log" 2>&1 || return 1
+  check_flags "$WORK/mkbcd" "usage" && install_lib "$WORK/mkbcd" libmkbcd.so
+}
+build_wimlib() {
+  local ntfs="$WORK/ntfs-3g-mk" d="$WORK/wimlib"
+  [ -f "$ntfs/libntfs-3g/.libs/libntfs-3g.a" ] || return 1
+  rm -rf "$d"; mkdir -p "$d"
+  ( cd "$d" && curl -fsSL --retry 3 https://wimlib.net/downloads/wimlib-1.14.4.tar.gz | tar -xz --strip-components=1 \
+    && ./configure --host="$TRIPLE" --without-fuse --disable-shared --enable-static \
+         NTFS_3G_CFLAGS="-I$ntfs/include" NTFS_3G_LIBS="$ntfs/libntfs-3g/.libs/libntfs-3g.a" \
+    && make -j"$JOBS" LDFLAGS="-all-static -L$PREFIX/lib" ) >"$WORK/wimlib.log" 2>&1 || return 1
+  check_flags "$d/wimlib-imagex" "apply" && install_lib "$d/wimlib-imagex" libwimlib.so
+}
+for d in build_mkbcd build_wimlib; do
+  $d || echo "::warning::$d failed (see $WORK/*.log); skipped"
+done
+
 echo "bundled drivers for $ABI:"; ls -1 "$OUT" 2>/dev/null || true
 exit 0

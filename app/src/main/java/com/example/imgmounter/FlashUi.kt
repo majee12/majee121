@@ -115,6 +115,8 @@ fun FlashScreen() {
             PopChip(win && !wtg, { win = true; wtg = false }, { Text("Bootable ISO (UEFI)") })
             PopChip(win && wtg, { win = true; wtg = true }, { Text("Windows To Go") })
         }
+        // Windows To Go applies Windows directly into a disk image; the other two modes use the controls below.
+        if (win && wtg) DirectInstallCard() else {
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -225,6 +227,7 @@ fun FlashScreen() {
             "Windows To Go applies Windows on the PC at first boot because DISM and bcdboot only run on Windows. Install macOS .app bundles need Apple's createinstallmedia, which only runs on a Mac. Use BaseSystem.dmg from inside the app instead.",
             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp)
         )
+        }
     }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false }, shape = RoundedCornerShape(32.dp), containerColor = cs.surfaceContainerHigh,
