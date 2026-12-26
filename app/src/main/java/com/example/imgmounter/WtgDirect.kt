@@ -6,14 +6,14 @@ import java.io.RandomAccessFile
 
 // =============================================================================================
 // Windows To Go, direct-boot path. Steps 1 and 2 of 5:
-//   1. GPT layout: 300 MiB EFI System partition, then one NTFS partition for Windows.
+//   1. GPT layout: 200 MiB EFI System partition, then one NTFS partition for Windows.
 //   2. Format the NTFS partition with the bundled mkntfs (run on a standalone image file, then copied in).
 // Steps 3 to 5 (apply the WIM, write boot files and BCD, portable-mode registry edits) come next.
 // The EFI partition is left empty here.
 // =============================================================================================
 
-/** 300 MiB, the EFI size Windows' own tools and Rufus use. */
-const val WTG_ESP_SECTORS = 614400L
+/** 200 MiB EFI System partition. */
+const val WTG_ESP_SECTORS = 409600L
 
 private const val SECTOR = 512L
 private const val ALIGN = 2048L          // 1 MiB alignment
@@ -128,5 +128,5 @@ fun buildWtgPartitions(
     } finally {
         img.delete()
     }
-    return "Partitioned: 300 MB EFI (empty for now) + " + human(l.ntfsSectors * SECTOR) + " NTFS \"" + lbl + "\"."
+    return "Partitioned: 200 MB EFI (empty for now) + " + human(l.ntfsSectors * SECTOR) + " NTFS \"" + lbl + "\"."
 }
