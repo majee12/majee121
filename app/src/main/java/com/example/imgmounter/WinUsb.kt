@@ -484,11 +484,11 @@ class BootOptions(val gpt: Boolean = true, val label: String = "BOOTABLE", val c
 fun buildWindowsMedia(dir: File, sink: Sink, extraBytes: Long, opts: BootOptions, esp: FNode?, cancel: () -> Boolean, progress: (Long, Long) -> Unit): String {
     val closers = ArrayList<RandomAccessFile>()
     try {
-        if (sink.logicalSector != 512) throw IOException("This drive uses " + sink.logicalSector + "-byte sectors, which this mode doesn't support. Use Disk image mode.")
+        if (sink.logicalSector != 512) throw IOException("This drive uses " + sink.logicalSector + "-byte sectors, which this mode doesn't support.")
         val root = scanTree(dir, closers, true, opts.fs == "fat32")
         val efi = root.kids.firstOrNull { it.name.equals("efi", ignoreCase = true) }?.kids?.firstOrNull { it.name.equals("boot", ignoreCase = true) }
         if (efi == null || efi.kids.none { val n = it.name.lowercase(); n.startsWith("boot") && n.endsWith(".efi") })
-            throw IOException("No UEFI boot files (efi/boot/boot*.efi) found. This ISO is probably BIOS-only: use Disk image mode instead.")
+            throw IOException("No UEFI boot files (efi/boot/boot*.efi) found. This ISO is probably BIOS-only: try it with Ventoy instead.")
         val total = totalBytes(root)
         val label = opts.label.uppercase().map { if (it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-') it else '_' }.joinToString("").take(11).ifEmpty { "BOOTABLE" }
         if (opts.fs != "fat32") return buildExFatMedia(root, total, sink, extraBytes, opts, label, esp, cancel, progress)

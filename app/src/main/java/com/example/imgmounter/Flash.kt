@@ -16,17 +16,13 @@ import android.util.Base64
 import java.io.DataInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import org.tukaani.xz.XZInputStream
-import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
-import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.zip.GZIPInputStream
 import java.util.zip.Inflater
-import java.util.zip.ZipInputStream
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 
@@ -431,24 +427,7 @@ fun udifConvert(raf: RandomAccessFile, u: Udif, sink: Sink, cancel: () -> Boolea
 // The flash itself
 // ---------------------------------------------------------------------------------------------
 
-private fun openSource(path: String): Pair<InputStream, Long> {
-    val f = File(path)
-    if (!f.canRead()) throw IOException("Can't read the file. Allow file access for the app and try again.")
-    val lower = path.lowercase()
-    return when {
-        lower.endsWith(".gz") -> GZIPInputStream(BufferedInputStream(FileInputStream(f), 1 shl 20), 1 shl 20) to -1L
-        lower.endsWith(".zip") -> {
-            val z = ZipInputStream(BufferedInputStream(FileInputStream(f), 1 shl 20))
-            var e = z.nextEntry
-            while (e != null && e.isDirectory) e = z.nextEntry
-            if (e == null) throw IOException("The zip file is empty")
-            z to e.size
-        }
-        else -> BufferedInputStream(FileInputStream(f), 1 shl 20) to f.length()
-    }
-}
-
-/** Streams [source] (.iso/.img/.bin raw, .gz/.zip compressed, or Apple .dmg) into [sink]. Blocking; run on an IO thread. */
+/** Streams [source] (a raw image, or an Apple .dmg) into [sink]. Blocking; run on an IO thread. */
 fun flashBlocking(source: String, sink: Sink, cancel: () -> Boolean, progress: (Long, Long) -> Unit): String {
     if (source.lowercase().endsWith(".dmg")) {
         val f = File(source)
@@ -462,8 +441,10 @@ fun flashBlocking(source: String, sink: Sink, cancel: () -> Boolean, progress: (
             "macOS disk image converted and written (${human(total)})"
         }
     }
-    val (inp, size) = openSource(source)
-    return inp.use { s ->
+    val f = File(source)
+    if (!f.canRead()) throw IOException("Can't read the file. Allow file access for the app and try again.")
+    val size = f.length()
+    return FileInputStream(f).use { s ->
         if (size > sink.capacity) throw IOException("The image (${human(size)}) is larger than the target (${human(sink.capacity)})")
         val buf = ByteArray(1 shl 20)
         var done = 0L

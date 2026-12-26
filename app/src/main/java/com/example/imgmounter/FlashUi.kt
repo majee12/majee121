@@ -28,7 +28,6 @@ fun FlashScreen() {
     val ctx = LocalContext.current
     val scope = Background.scope
     val cs = MaterialTheme.colorScheme
-    var win by remember { mutableStateOf(true) }
     var gpt by remember { mutableStateOf(true) }
     var fs by remember { mutableStateOf("fat32") }
     var wtg by remember { mutableStateOf(false) }
@@ -54,8 +53,7 @@ fun FlashScreen() {
     var confirm by remember { mutableStateOf(false) }
     var job by FlashState.job
     var wimList by remember { mutableStateOf<List<WimImageInfo>>(emptyList()) }
-    val winSource = if (winIso.isNotBlank()) winIso else winDir
-    val activeSource = winSource
+    val source = if (winIso.isNotBlank()) winIso else winDir
 
     LaunchedEffect(winDir) {
         wimList = withContext(Dispatchers.IO) {
@@ -77,25 +75,23 @@ fun FlashScreen() {
                 val outPath = folder.trimEnd('/') + "/" + name.trim()
                 withContext(Dispatchers.IO) {
                     if (usbDrive == null && File(outPath).exists()) throw IOException("A file with that name already exists")
-                    val sink: Sink = if (usbDrive != null) UsbSink(UsbDisk.open(ctx, usbDrive)) else FileSink(outPath, if (win) 0L else extraBytes)
+                    val sink: Sink = if (usbDrive != null) UsbSink(UsbDisk.open(ctx, usbDrive)) else FileSink(outPath, 0L)
                     var staged: File? = null
                     try {
                         val cancel = { !isActive }
-                        if (win) {
-                            var dir = File(winSource)
-                            if (!dir.isDirectory) {
-                                val st = File(ctx.externalCacheDir ?: ctx.cacheDir, "winiso")
-                                st.deleteRecursively(); st.mkdirs(); staged = st
-                                val need = dir.length()
-                                if (st.usableSpace < need + (256L shl 20)) throw IOException("Not enough free space to unpack the ISO (" + human(need) + " needed)")
-                                phase = "Unpacking ISO"
-                                extractIso(ctx.applicationInfo.nativeLibraryDir + "/lib7zz.so", dir, st, cancel) { f -> Live.bytes((f * need).toLong()); frac = f }
-                                dir = st
-                            }
-                            phase = if (wtg) "Writing Windows To Go drive" else "Writing Windows installer"; frac = 0f
-                            if (wtg) buildWtgMedia(dir, sink, vlabel, wtgIndex.toIntOrNull() ?: 1, (wtgGb.toLongOrNull() ?: 32L) shl 30, cancel) { d, t -> Live.bytes(d); frac = if (t > 0) d.toFloat() / t else -1f }
-                            else buildWindowsMedia(dir, sink, extraBytes, BootOptions(gpt, vlabel, cluster, fs), if (fs != "fat32") loadEspTree(ctx.assets) else null, cancel) { d, t -> Live.bytes(d); frac = if (t > 0) d.toFloat() / t else -1f }
+                        var dir = File(source)
+                        if (!dir.isDirectory) {
+                            val st = File(ctx.externalCacheDir ?: ctx.cacheDir, "winiso")
+                            st.deleteRecursively(); st.mkdirs(); staged = st
+                            val need = dir.length()
+                            if (st.usableSpace < need + (256L shl 20)) throw IOException("Not enough free space to unpack the ISO (" + human(need) + " needed)")
+                            phase = "Unpacking ISO"
+                            extractIso(ctx.applicationInfo.nativeLibraryDir + "/lib7zz.so", dir, st, cancel) { f -> Live.bytes((f * need).toLong()); frac = f }
+                            dir = st
                         }
+                        phase = if (wtg) "Writing Windows To Go drive" else "Writing Windows installer"; frac = 0f
+                        if (wtg) buildWtgMedia(dir, sink, vlabel, wtgIndex.toIntOrNull() ?: 1, (wtgGb.toLongOrNull() ?: 32L) shl 30, cancel) { d, t -> Live.bytes(d); frac = if (t > 0) d.toFloat() / t else -1f }
+                        else buildWindowsMedia(dir, sink, extraBytes, BootOptions(gpt, vlabel, cluster, fs), if (fs != "fat32") loadEspTree(ctx.assets) else null, cancel) { d, t -> Live.bytes(d); frac = if (t > 0) d.toFloat() / t else -1f }
                     } catch (e: Exception) {
                         if (usbDrive == null) { sink.close(); File(outPath).delete() }
                         throw e
@@ -110,41 +106,39 @@ fun FlashScreen() {
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PopChip(!efi && !dmg && !ventoy && win && !wtg, { dmg = false; efi = false; ventoy = false; win = true; wtg = false }, { Text("Bootable ISO (UEFI)") })
-            PopChip(!efi && !dmg && !ventoy && win && wtg, { dmg = false; efi = false; ventoy = false; win = true; wtg = true }, { Text("Windows To Go") })
+            PopChip(!efi && !dmg && !ventoy && !wtg, { dmg = false; efi = false; ventoy = false; wtg = false }, { Text("Bootable ISO (UEFI)") })
+            PopChip(!efi && !dmg && !ventoy && wtg, { dmg = false; efi = false; ventoy = false; wtg = true }, { Text("Windows To Go") })
             PopChip(!efi && !dmg && ventoy, { dmg = false; efi = false; ventoy = true }, { Text("Ventoy") })
             PopChip(efi, { dmg = false; efi = true }, { Text("EFI / OpenCore") })
             PopChip(dmg, { dmg = true; efi = false; ventoy = false }, { Text("DMG → IMG") })
         }
-        // Windows To Go applies Windows directly into a disk image; the other two modes use the controls below.
-        if (dmg) DmgCard() else if (efi) EfiCard() else if (ventoy) VentoyCard() else if (win && wtg) DirectInstallCard() else {
+        // Bootable ISO uses the controls below; every other mode has its own card.
+        if (dmg) DmgCard() else if (efi) EfiCard() else if (ventoy) VentoyCard() else if (wtg) DirectInstallCard() else {
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Badge(Ic.Disc, Hue.Orange); Spacer(Modifier.width(14.dp))
                     Text("ISO or setup files", style = MaterialTheme.typography.titleMedium)
                 }
-                if (win) {
-                    PathField(winIso, "ISO file", true) { winIso = it; winDir = "" }
-                    PathField(winDir, "or extracted folder", false) { winDir = it; winIso = "" }
-                    if (wtg) Text(
-                        "Windows To Go: the drive gets the installer plus a setup script. On the first PC boot (UEFI) it creates an NTFS partition in the free space, applies the edition below with DISM, writes the boot files with bcdboot and restarts into Windows. Needs a drive of 32 GB or more; a USB SSD works best.",
-                        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
-                    ) else Text(
-                        "Copies the ISO's files onto a FAT32 drive that boots in UEFI mode: Windows installers, most Linux live ISOs and many tools. A Windows install.wim over 4 GB is split into install.swm parts automatically, as Dism++ and Windows' own tools do on a PC.",
-                        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
-                    )
-                    if (wimList.isNotEmpty()) {
-                        Text("Windows editions in this installer", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-                        wimList.forEach { Text(it.index.toString() + " · " + it.name + if (it.bytes > 0) "  (" + human(it.bytes) + ")" else "", style = MaterialTheme.typography.bodyMedium) }
-                    }
-                    if (wtg) OutlinedTextField(wtgIndex, { wtgIndex = it.filter { c -> c.isDigit() }.take(3) }, label = { Text("Edition number to install") }, singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
-                        supportingText = { Text("Pick the extracted folder instead of the ISO to see the edition numbers here.") })
+                PathField(winIso, "ISO file", true) { winIso = it; winDir = "" }
+                PathField(winDir, "or extracted folder", false) { winDir = it; winIso = "" }
+                if (wtg) Text(
+                    "Windows To Go: the drive gets the installer plus a setup script. On the first PC boot (UEFI) it creates an NTFS partition in the free space, applies the edition below with DISM, writes the boot files with bcdboot and restarts into Windows. Needs a drive of 32 GB or more; a USB SSD works best.",
+                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
+                ) else Text(
+                    "Copies the ISO's files onto a FAT32 drive that boots in UEFI mode: Windows installers, most Linux live ISOs and many tools. A Windows install.wim over 4 GB is split into install.swm parts automatically, as Dism++ and Windows' own tools do on a PC.",
+                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
+                )
+                if (wimList.isNotEmpty()) {
+                    Text("Windows editions in this installer", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                    wimList.forEach { Text(it.index.toString() + " · " + it.name + if (it.bytes > 0) "  (" + human(it.bytes) + ")" else "", style = MaterialTheme.typography.bodyMedium) }
                 }
+                if (wtg) OutlinedTextField(wtgIndex, { wtgIndex = it.filter { c -> c.isDigit() }.take(3) }, label = { Text("Edition number to install") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
+                    supportingText = { Text("Pick the extracted folder instead of the ISO to see the edition numbers here.") })
             }
         }
-        if (win && !wtg) Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
+        if (!wtg) Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Badge(Ic.Folder, Hue.Green); Spacer(Modifier.width(14.dp)); Text("Drive properties", style = MaterialTheme.typography.titleMedium)
@@ -205,20 +199,20 @@ fun FlashScreen() {
         }
         if (running) {
             // The title follows the current phase: unpacking the ISO is extraction, writing Windows is installation.
-            val unpacks = win && winIso.isNotBlank()
+            val unpacks = winIso.isNotBlank()
             val steps = if (unpacks) listOf("Prepare", "Extract ISO", "Write drive") else listOf("Prepare", "Write drive")
             val step = when { phase == "Preparing" -> 0; phase == "Unpacking ISO" -> 1; else -> steps.lastIndex }
-            val title = when { phase == "Preparing" -> "Preparing…"; phase == "Unpacking ISO" -> "Extracting…"; win -> "Installing…"; else -> "Writing image…" }
+            val title = when { phase == "Preparing" -> "Preparing…"; phase == "Unpacking ISO" -> "Extracting…"; else -> "Installing…" }
             OperationScreen(title, steps, step, phase, frac, onCancel = { job?.cancel() })
         }
         else if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium, color = if (status.startsWith("Failed")) cs.error else cs.onSurface, modifier = Modifier.padding(horizontal = 8.dp))
         Button(
             onClick = { if (toUsb) confirm = true else start() },
-            enabled = !running && activeSource.isNotBlank() && (!toUsb || drives.isNotEmpty()) && (toUsb || name.isNotBlank()),
+            enabled = !running && source.isNotBlank() && (!toUsb || drives.isNotEmpty()) && (toUsb || name.isNotBlank()),
             modifier = Modifier.fillMaxWidth().height(56.dp).pop()
         ) { Text(if (toUsb) "Write to drive" else "Create virtual drive") }
         Text(
-            "Windows To Go applies Windows on the PC at first boot because DISM and bcdboot only run on Windows. Install macOS .app bundles need Apple's createinstallmedia, which only runs on a Mac. Use BaseSystem.dmg from inside the app instead.",
+            "Windows To Go applies Windows on the PC at first boot because DISM and bcdboot only run on Windows. macOS .app installer bundles need Apple’s createinstallmedia, which only runs on a Mac.",
             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp)
         )
         }
@@ -226,7 +220,7 @@ fun FlashScreen() {
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false }, shape = RoundedCornerShape(32.dp), containerColor = cs.surfaceContainerHigh,
         icon = { Icon(Ic.Delete, null, tint = cs.error) }, title = { Text("Erase this drive?") },
-        text = { Text("Everything on " + (drives.getOrNull(sel)?.title ?: "the drive") + " will be erased and replaced with " + activeSource.substringAfterLast('/') + ".") },
+        text = { Text("Everything on " + (drives.getOrNull(sel)?.title ?: "the drive") + " will be erased and replaced with " + source.substringAfterLast('/') + ".") },
         confirmButton = { TextButton({ confirm = false; start() }) { Text("Erase and write", color = cs.error) } },
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } }
     )
