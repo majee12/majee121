@@ -208,7 +208,7 @@ internal fun guidBytes(s: String): ByteArray {
 
 internal fun crc32(b: ByteArray, len: Int = b.size): Long { val c = java.util.zip.CRC32(); c.update(b, 0, len); return c.value }
 
-class GptPart(val type: String, val lba: Long, val sectors: Long, val name: String)
+class GptPart(val type: String, val lba: Long, val sectors: Long, val name: String, val attributes: Long = 0)
 
 const val GPT_BASIC = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
 const val GPT_ESP = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
@@ -223,6 +223,7 @@ fun gptLayoutN(parts: List<GptPart>, diskSectors: Long): Pair<ByteArray, ByteArr
         System.arraycopy(guidBytes(part.type), 0, entries, o, 16)
         System.arraycopy(Random.nextBytes(16), 0, entries, o + 16, 16)
         eb.putLong(o + 32, part.lba); eb.putLong(o + 40, part.lba + part.sectors - 1)
+        eb.putLong(o + 48, part.attributes)
         val nm = part.name.toByteArray(Charsets.UTF_16LE)
         System.arraycopy(nm, 0, entries, o + 56, minOf(nm.size, 72))
     }

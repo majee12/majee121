@@ -32,6 +32,7 @@ fun FlashScreen() {
     var gpt by remember { mutableStateOf(true) }
     var fs by remember { mutableStateOf("fat32") }
     var wtg by remember { mutableStateOf(false) }
+    var ventoy by remember { mutableStateOf(false) }
     var wtgIndex by remember { mutableStateOf("1") }
     var wtgGb by remember { mutableStateOf("32") }
     var cluster by remember { mutableIntStateOf(0) }
@@ -111,12 +112,13 @@ fun FlashScreen() {
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PopChip(!win, { win = false; wtg = false }, { Text("Disk image") })
-            PopChip(win && !wtg, { win = true; wtg = false }, { Text("Bootable ISO (UEFI)") })
-            PopChip(win && wtg, { win = true; wtg = true }, { Text("Windows To Go") })
+            PopChip(!ventoy && !win, { ventoy = false; win = false; wtg = false }, { Text("Disk image") })
+            PopChip(!ventoy && win && !wtg, { ventoy = false; win = true; wtg = false }, { Text("Bootable ISO (UEFI)") })
+            PopChip(!ventoy && win && wtg, { ventoy = false; win = true; wtg = true }, { Text("Windows To Go") })
+            PopChip(ventoy, { ventoy = true }, { Text("Ventoy") })
         }
         // Windows To Go applies Windows directly into a disk image; the other two modes use the controls below.
-        if (win && wtg) DirectInstallCard() else {
+        if (ventoy) VentoyCard() else if (win && wtg) DirectInstallCard() else {
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

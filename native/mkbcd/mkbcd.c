@@ -1,4 +1,7 @@
-/* mkbcd OUT DISK_GUID ESP_GUID WINDOWS_GUID : writes a minimal UEFI/GPT BCD store (a "regf" registry hive),
+/* mkbcd OUT DISK_GUID ESP_GUID WINDOWS_GUID           (GPT disk)
+ * mkbcd OUT mbr:SIGNATURE_HEX ESP_OFFSET WINDOWS_OFFSET  (MBR disk, partition offsets in bytes)
+ * Add "bios" at the end of the MBR form for the Legacy BIOS store (\\Boot\\BCD), which starts winload.exe.
+ * Writes a minimal BCD store (a "regf" registry hive),
  * the part of "bcdboot" that can't be copied from the Windows image. */
 #include <stdint.h>
 #include <stdio.h>
@@ -78,9 +81,18 @@ static void guid(const char *s, uint8_t *out) {
     for (int i = 0; i < 16; i++) out[i] = b[order[i]];
 }
 static Key *element(Key *elements, const char *id) { return key(elements, id); }
-static void device(Key *e, const uint8_t *disk, const uint8_t *part) {  /* 88-byte "GPT partition" device */
+static int mbr;
+static void device(Key *e, const uint8_t *disk, const uint8_t *part) {  /* 88-byte "qualified partition" device */
     Val *v = val(e, "Element", BIN); v->len = 88;
     v->data[16] = 6; v->data[24] = 0x48; memcpy(v->data + 32, part, 16); memcpy(v->data + 56, disk, 16);
+    v->data[52] = mbr;                                  /* partition style: 0 = GPT, 1 = MBR */
+}
+/* A number as little-endian bytes in a zeroed 16-byte identifier. */
+static void number(const char *s, int base, int len, uint8_t *out) {
+    char *end; unsigned long long n = strtoull(s, &end, base);
+    if (!*s || *end || !n || (len < 8 && n >> (8 * len))) { fprintf(stderr, "mkbcd: bad number %s\n", s); exit(1); }
+    memset(out, 0, 16);
+    for (int i = 0; i < len; i++) out[i] = n >> (8 * i);
 }
 static Key *object(Key *objects, const char *id, uint32_t type) {
     Key *o = key(objects, id);
@@ -89,16 +101,19 @@ static Key *object(Key *objects, const char *id, uint32_t type) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 5) { fputs("usage: mkbcd OUT DISK_GUID ESP_GUID WINDOWS_GUID\n", stderr); return 2; }
+    int bios = argc == 6 && !strcmp(argv[5], "bios") && !strncmp(argv[2], "mbr:", 4);
+    if (argc != 5 && !bios) { fputs("usage: mkbcd OUT DISK_GUID ESP_GUID WINDOWS_GUID | OUT mbr:SIGNATURE ESP_OFFSET WINDOWS_OFFSET [bios]\n", stderr); return 2; }
     uint8_t disk[16], esp[16], win[16];
-    guid(argv[2], disk); guid(argv[3], esp); guid(argv[4], win);
+    mbr = !strncmp(argv[2], "mbr:", 4);
+    if (mbr) { number(argv[2] + 4, 16, 4, disk); number(argv[3], 10, 8, esp); number(argv[4], 10, 8, win); }
+    else { guid(argv[2], disk); guid(argv[3], esp); guid(argv[4], win); }
 
     Key *root = key(NULL, "BCD00000000"), *d = key(root, "Description"), *objs = key(root, "Objects"), *e;
     str(d, "KeyName", "BCD00000000", SZ); num(d, "System", DWORD, 1, 4); num(d, "TreatAsSystem", DWORD, 1, 4);
 
     e = object(objs, LOADER, 0x10200003);                                  /* Windows loader */
     device(element(e, "11000001"), disk, win);
-    str(element(e, "12000002"), "Element", "\\Windows\\system32\\winload.efi", SZ);
+    str(element(e, "12000002"), "Element", bios ? "\\Windows\\system32\\winload.exe" : "\\Windows\\system32\\winload.efi", SZ);
     str(element(e, "12000004"), "Element", "Windows To Go", SZ);
     device(element(e, "21000001"), disk, win);
     str(element(e, "22000002"), "Element", "\\Windows", SZ);
@@ -106,7 +121,7 @@ int main(int argc, char **argv) {
 
     e = object(objs, BOOTMGR, 0x10100002);                                 /* boot manager */
     device(element(e, "11000001"), disk, esp);
-    str(element(e, "12000002"), "Element", "\\EFI\\Microsoft\\Boot\\bootmgfw.efi", SZ);
+    if (!bios) str(element(e, "12000002"), "Element", "\\EFI\\Microsoft\\Boot\\bootmgfw.efi", SZ);
     str(element(e, "12000004"), "Element", "Windows Boot Manager", SZ);
     str(element(e, "23000003"), "Element", LOADER, SZ);
     str(element(e, "24000001"), "Element", LOADER, MULTI);

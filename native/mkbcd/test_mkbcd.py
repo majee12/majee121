@@ -40,3 +40,21 @@ for key, part in [(B + "11000001", esp), (f"Objects\\{L}\\Elements\\11000001", w
     d = v[key + ":Element"]
     assert len(d) == 88 and d[32:48] == part.bytes_le and d[56:72] == disk.bytes_le
 print("ok:", len(v), "values")
+
+# MBR: style 1, partition offsets in bytes at 32, disk signature at 56.
+subprocess.check_call([t / "mkbcd", t / "BCD", "mbr:1a2b3c4d", "1048576", "210763776"])
+raw = (t / "BCD").read_bytes(); bins = raw[4096:]
+v = {}; walk(u32(raw, 36), [], v)
+for key, off in [(B + "11000001", 1048576), (f"Objects\\{L}\\Elements\\11000001", 210763776), (f"Objects\\{L}\\Elements\\21000001", 210763776)]:
+    d = v[key + ":Element"]
+    assert len(d) == 88 and u32(d, 52) == 1
+    assert d[32:48] == struct.pack("<QQ", off, 0) and d[56:72] == struct.pack("<I12x", 0x1a2b3c4d)
+print("ok: MBR")
+
+# Legacy BIOS store: same devices, winload.exe, no EFI path for the boot manager.
+subprocess.check_call([t / "mkbcd", t / "BCD", "mbr:1a2b3c4d", "1048576", "210763776", "bios"])
+raw = (t / "BCD").read_bytes(); bins = raw[4096:]
+v = {}; walk(u32(raw, 36), [], v)
+assert v[f"Objects\\{L}\\Elements\\12000002:Element"].decode("utf-16-le").rstrip("\0") == "\\Windows\\system32\\winload.exe"
+assert B + "12000002:Element" not in v
+print("ok: BIOS")

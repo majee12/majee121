@@ -73,14 +73,24 @@ suspend fun requestUsbPermission(ctx: Context, d: UsbDevice): Boolean {
     }
 }
 
+/** Sector access to a USB drive or a raw image file. */
+interface BlockDev {
+    val blockSize: Int
+    val blocks: Long
+    fun read(lba: Long, data: ByteArray, off: Int, len: Int)
+    fun write(lba: Long, data: ByteArray, off: Int, len: Int)
+    fun sync()
+    fun close()
+}
+
 /** A raw block device behind a USB mass-storage interface. */
 class UsbDisk private constructor(
     private val conn: UsbDeviceConnection, private val intf: UsbInterface,
     private val inEp: UsbEndpoint, private val outEp: UsbEndpoint
-) {
-    var blockSize = 512
+) : BlockDev {
+    override var blockSize = 512
         private set
-    var blocks = 0L
+    override var blocks = 0L
         private set
     private var tag = 1
 
@@ -183,7 +193,7 @@ class UsbDisk private constructor(
     }
 
     /** Writes [len] bytes (a multiple of the block size) starting at block [lba]. */
-    fun write(lba: Long, data: ByteArray, off: Int, len: Int) {
+    override fun write(lba: Long, data: ByteArray, off: Int, len: Int) {
         require(len % blockSize == 0)
         val maxBytes = (minOf(262144L, 65535L * blockSize) / blockSize * blockSize).toInt()
         var done = 0
@@ -205,9 +215,31 @@ class UsbDisk private constructor(
         }
     }
 
-    fun sync() { try { scsi(ByteArray(10).also { it[0] = 0x35 }, false, null, 0, 0) } catch (e: Exception) { } }
+    /** Reads [len] bytes (a multiple of the block size) starting at block [lba]. */
+    override fun read(lba: Long, data: ByteArray, off: Int, len: Int) {
+        require(len % blockSize == 0)
+        val maxBytes = 65536 / blockSize * blockSize
+        var done = 0
+        var cur = lba
+        while (done < len) {
+            val n = minOf(maxBytes, len - done)
+            val cnt = n / blockSize
+            val cdb: ByteArray
+            if (cur + cnt < 0xFFFFFFFFL) {
+                cdb = ByteArray(10); cdb[0] = 0x28
+                ByteBuffer.wrap(cdb).putInt(2, cur.toInt()).putShort(7, cnt.toShort())
+            } else {
+                cdb = ByteArray(16); cdb[0] = 0x88.toByte()
+                ByteBuffer.wrap(cdb).putLong(2, cur).putInt(10, cnt)
+            }
+            if (scsi(cdb, true, data, off + done, n) != 0) throw IOException("Read failed at block $cur (${senseKey()})")
+            done += n; cur += cnt
+        }
+    }
 
-    fun close() {
+    override fun sync() { try { scsi(ByteArray(10).also { it[0] = 0x35 }, false, null, 0, 0) } catch (e: Exception) { } }
+
+    override fun close() {
         try { conn.releaseInterface(intf) } catch (e: Exception) { }
         try { conn.close() } catch (e: Exception) { }
     }
