@@ -13,7 +13,7 @@ import kotlinx.coroutines.withContext
 
 private const val OC_API = "https://api.github.com/repos/acidanthera/OpenCorePkg/releases/latest"
 
-private fun open(url: String): HttpURLConnection {
+internal fun ghOpen(url: String): HttpURLConnection {
     val c = URL(url).openConnection() as HttpURLConnection
     c.connectTimeout = 15000; c.readTimeout = 30000
     c.setRequestProperty("User-Agent", "ImgMounter")
@@ -23,7 +23,7 @@ private fun open(url: String): HttpURLConnection {
 
 /** Downloads the newest OpenCore release (once), checks it and unpacks the parts the app uses. */
 suspend fun downloadOpenCore(cacheDir: File): File = withContext(Dispatchers.IO) {
-    val release = JSONObject(open(OC_API).inputStream.use { it.readBytes().toString(Charsets.UTF_8) })
+    val release = JSONObject(ghOpen(OC_API).inputStream.use { it.readBytes().toString(Charsets.UTF_8) })
     val version = release.getString("tag_name")
     val out = File(cacheDir, "opencore/$version")
     if (File(out, "done").exists()) return@withContext out
@@ -36,7 +36,7 @@ suspend fun downloadOpenCore(cacheDir: File): File = withContext(Dispatchers.IO)
     val zip = File(out, "release.zip")
     val hash = MessageDigest.getInstance("SHA-256")
     var got = 0L
-    open(asset.getString("browser_download_url")).inputStream.use { input ->
+    ghOpen(asset.getString("browser_download_url")).inputStream.use { input ->
         zip.outputStream().use { file ->
             val buf = ByteArray(1 shl 16)
             while (true) {

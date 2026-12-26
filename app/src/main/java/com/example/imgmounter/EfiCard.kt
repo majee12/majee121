@@ -70,7 +70,7 @@ internal suspend fun mountEfi(disk: String, usb: Boolean): String {
     return Root.run(ns(script)).second.trim()
 }
 
-private suspend fun copyOpenCore(folder: String): String {
+internal suspend fun copyOpenCore(folder: String): String {
     val script = """
         S={{SRC}}; M={{MP}}
         fail() { echo "@1"; exit 1; }
@@ -173,4 +173,5 @@ fun EfiCard() {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+    MacBuilderCard(busy) { act(it) }
 }
