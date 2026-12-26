@@ -1,77 +1,53 @@
-name: Build APK
+name: Build OCLP EFIs
 on:
-  push:
   workflow_dispatch:
+    inputs:
+      model:
+        description: "One model to test (e.g. MacBookPro11,1), or all"
+        default: "MacBookPro11,1"
+      oclp:
+        description: "OpenCore Legacy Patcher tag"
+        default: "2.5.1"
+permissions:
+  contents: write
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  efi:
+    runs-on: macos-latest
+    env:
+      MODEL: ${{ inputs.model }}
+      OCLP: ${{ inputs.oclp }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-python@v5
         with:
-          distribution: temurin
-          java-version: 17
-      - name: Accept Android licenses
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
-      - name: Bundle 7-Zip (optional, for ISO unpacking and Extract)
+          python-version: "3.11"
+      - name: Get OCLP
         run: |
-          set +e
-          fetch() {
-            for U in "https://github.com/ip7z/7zip/releases/download/24.09/7z2409-linux-$1.tar.xz" "https://www.7-zip.org/a/7z2409-linux-$1.tar.xz"; do
-              curl -fsSL --retry 3 -o "/tmp/7z-$1.tar.xz" "$U" && return 0
-            done
-            return 1
-          }
-          for A in arm64:arm64-v8a x64:x86_64; do
-            S=${A%%:*}; D=app/src/main/jniLibs/${A##*:}
-            mkdir -p "$D" "/tmp/7z-$S"
-            if fetch "$S" && tar -xJf "/tmp/7z-$S.tar.xz" -C "/tmp/7z-$S" && { cp "/tmp/7z-$S/7zzs" "$D/lib7zz.so" || cp "/tmp/7z-$S/7zz" "$D/lib7zz.so"; }; then
-              chmod 755 "$D/lib7zz.so"
-            else
-              echo "::warning::7-Zip for $A could not be bundled (ISO unpacking and Extract will be unavailable)"
-            fi
-          done
-          exit 0
-      - name: Bundle UEFI:NTFS loader + exFAT driver (optional, exFAT flash target)
+          git clone --depth 1 --branch "$OCLP" https://github.com/dortania/OpenCore-Legacy-Patcher oclp
+          pip install -r oclp/requirements.txt
+      - name: Build EFIs
         run: |
-          set +e
-          D=app/src/main/assets/uefi_ntfs; mkdir -p "$D" /tmp/uefi
-          dl() { curl -fsSL --retry 3 -o "$2" "$1"; }
-          asset() { curl -fsSL --retry 3 "https://api.github.com/repos/$1/releases/latest" | grep -o '"browser_download_url": *"[^"]*"' | cut -d'"' -f4 | grep -E "$2" | head -n 1; }
-          if ! { dl "https://github.com/pbatard/rufus/raw/master/res/uefi/uefi-ntfs.img" /tmp/uefi/loader.img && /tmp/7z-x64/7zz x -y -o"$D" /tmp/uefi/loader.img >/dev/null; }; then
-            echo "::warning::UEFI:NTFS loader could not be bundled (exFAT and NTFS flash targets will be unavailable)"; rm -rf "$D"; exit 0
-          fi
-          R=$(find "$D" -maxdepth 2 -ipath '*/efi/rufus' -type d | head -n 1)
-          if [ -z "$R" ]; then mkdir -p "$D/efi/rufus"; R="$D/efi/rufus"; fi
-          N=0
-          for A in x64 aa64 ia32 arm; do
-            U=$(asset pbatard/EfiFs "exfat_${A}\.efi$")
-            [ -n "$U" ] && dl "$U" "$R/exfat_${A}.efi" && N=$((N+1))
+          mkdir out
+          if [ "$MODEL" = all ]; then
+            MODELS=$(grep 'group(' app/src/main/java/com/example/imgmounter/MacBuilder.kt | grep -oE '(MacBook(Air|Pro)?|iMac(Pro)?|Macmini|MacPro|Xserve)[0-9]+,[0-9]+')
+          else MODELS="$MODEL"; fi
+          for M in $MODELS; do
+            touch marker; sleep 1
+            (cd oclp && python OpenCore-Patcher-GUI.command --build --model "$M") > "out/$M.log" 2>&1
+            CFG=$(find oclp "$TMPDIR" /tmp -path '*/EFI/OC/config.plist' -newer marker 2>/dev/null | head -n 1)
+            if [ -z "$CFG" ]; then echo "::warning::no EFI for $M"; tail -n 30 "out/$M.log"; continue; fi
+            ROOT=${CFG%/EFI/OC/config.plist}
+            (cd "$ROOT" && zip -qr "$GITHUB_WORKSPACE/out/${M/,/_}.zip" EFI)
+            rm -rf "$ROOT/EFI"
           done
-          if [ "$N" -eq 0 ]; then echo "::warning::exFAT UEFI driver could not be downloaded (exFAT flash target will be unavailable, NTFS still works)"; fi
-          exit 0
-      - name: Build bundled filesystem drivers (optional, FUSE fallbacks)
-        continue-on-error: true
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
-        run: |
-          sudo apt-get update -y
-          sudo apt-get install -y meson ninja-build autoconf automake libtool pkg-config scons cmake gettext libgcrypt20-dev
-          for ABI in arm64-v8a x86_64; do
-            bash scripts/build-drivers.sh "$ABI" || echo "::warning::driver build for $ABI failed"
-          done
-      - name: Upload driver build logs
-        if: always()
-        uses: actions/upload-artifact@v5
-        with:
-          name: driver-build-logs
-          path: build-drivers/*/*.log
-          if-no-files-found: ignore
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.7
-      - run: gradle assembleRelease --no-daemon
+          ls out/*.zip
       - uses: actions/upload-artifact@v5
+        if: always()
         with:
-          name: ImgMounter-apk
-          path: app/build/outputs/apk/release/*.apk
+          name: oclp-efi-logs
+          path: out/*.log
+      - name: Publish
+        run: |
+          gh release view oclp-efi >/dev/null 2>&1 || gh release create oclp-efi --latest=false --title "OCLP EFIs" --notes "Built with OpenCore Legacy Patcher (BSD 3-Clause, Dortania), default settings."
+          gh release upload oclp-efi out/*.zip --clobber
