@@ -119,7 +119,7 @@ class KeepAliveService : Service() {
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
         if (busy) {
             // Our own layouts, so the bar looks like the in-app one. The system still draws the header around them.
-            val percent = if (fraction >= 0f) (fraction.coerceIn(0f, 1f) * 100).toInt() else -1
+            val percent = if (fraction >= 0f) (fraction * 100).toInt().coerceIn(1, 100) else -1
             fun views(layout: Int) = RemoteViews(packageName, layout).apply {
                 val known = percent >= 0
                 setViewVisibility(R.id.bar, if (known) View.VISIBLE else View.GONE)
@@ -127,13 +127,14 @@ class KeepAliveService : Service() {
                 if (known) setProgressBar(R.id.bar, 100, percent, false)
             }
             val small = views(R.layout.notification_small).apply {
-                setTextViewText(R.id.title, if (percent >= 0) "$title  $percent%" else title)
+                setTextViewText(R.id.title, listOf(title, if (percent >= 0) "$percent%" else "", Live.speed).filter { it.isNotEmpty() }.joinToString("  "))
+                setTextViewText(R.id.file, Live.lines.lastOrNull() ?: text)
             }
             val big = views(R.layout.notification_big).apply {
                 setTextViewText(R.id.title, title)
-                setTextViewText(R.id.percent, "$percent%")
+                setTextViewText(R.id.percent, if (Live.speed.isEmpty()) "$percent%" else "$percent%  ·  ${Live.speed}")
                 setViewVisibility(R.id.percent, if (percent >= 0) View.VISIBLE else View.GONE)
-                setTextViewText(R.id.label, text)
+                setTextViewText(R.id.label, if (percent < 0 && Live.speed.isNotEmpty()) "$text · ${Live.speed}" else text)
                 setTextViewText(R.id.file, Live.lines.lastOrNull().orEmpty())
             }
             b.setStyle(Notification.DecoratedCustomViewStyle()).setCustomContentView(small).setCustomBigContentView(big)

@@ -21,6 +21,23 @@ object Live {
         if (now - shown >= 120) { shown = now; lines = buffer.toList() }
     }
 
+    /** How fast the running job is going, such as "24.5 MB/s". Empty until it has been measured. */
+    var speed by mutableStateOf("")
+        private set
+    private var mark = -1L
+    private var markTime = 0L
+
+    /** Takes the total number of bytes done so far; the speed is worked out about once a second. */
     @Synchronized
-    fun clear() { buffer.clear(); shown = 0L; lines = emptyList() }
+    fun bytes(done: Long) {
+        val now = SystemClock.elapsedRealtime()
+        if (mark < 0 || done < mark) { mark = done; markTime = now; return }
+        if (now - markTime >= 1000) {
+            speed = "%.1f MB/s".format((done - mark) * 1000.0 / (now - markTime) / (1 shl 20))
+            mark = done; markTime = now
+        }
+    }
+
+    @Synchronized
+    fun clear() { buffer.clear(); shown = 0L; lines = emptyList(); speed = ""; mark = -1L }
 }

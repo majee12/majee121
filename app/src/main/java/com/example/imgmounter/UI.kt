@@ -164,7 +164,9 @@ fun App(resumeTick: Int = 0) {
     fun job(block: suspend (Prog) -> String) = Background.scope.launch {
         prog.reset(); busy = true
         val msg = try { Background.working(ctx) { block(prog) } } finally { busy = false }
-        scope.launch { refresh(); snack.showSnackbar(msg) }
+        // Long tasks get a window that stays until it is closed; quick ones a short message.
+        if (prog.title.isNotEmpty()) Outcome.message = msg
+        scope.launch { refresh(); if (prog.title.isEmpty()) snack.showSnackbar(Outcome.mark(msg)) }
     }
     LaunchedEffect(Unit) { refresh() }
 
@@ -178,6 +180,7 @@ fun App(resumeTick: Int = 0) {
         }
     }
     if (settings) SettingsDialog { settings = false }
+    OutcomeDialog()
     propsFor?.let { ImageProperties(it, { propsFor = null }) { block -> job { block() } } }
 
     val wide = LocalConfiguration.current.screenWidthDp >= 720
@@ -233,6 +236,7 @@ fun App(resumeTick: Int = 0) {
                                     1 -> formatExisting(file, fs, label)
                                     2 -> packFolder(src, file, label) { f -> p.at(0, "Packing folder", f) }
                                     else -> createImage(file, bytes, fs, label) { f ->
+                                        Live.bytes((f * bytes).toLong()); Live.add(file.substringAfterLast('/'))
                                         if (f < 1f) p.at(0, "Writing image", f) else p.at(1, "Formatting")
                                     }
                                 }
@@ -517,8 +521,7 @@ fun Browse(
                         )
                     ) {
                         Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (!picked && !dir && FileKind.of(name) == FileKind.DiskImage) DiskImageIcon()
-                            else Badge(if (picked) Ic.Check else if (dir) Ic.Folder else FileKind.of(name).icon,
+                            Badge(if (picked) Ic.Check else if (dir) Ic.Folder else FileKind.of(name).icon,
                                 if (picked) cs.primary else if (dir) Hue.Blue else FileKind.of(name).color)
                             Spacer(Modifier.width(14.dp))
                             val bytes = sizes[name]
@@ -530,7 +533,7 @@ fun Browse(
                                 // Material You capacity bar: this folder's size compared with the largest one here.
                                 if (dir && bytes != null && biggest > 0) Surface(
                                     color = cs.secondaryContainer, shape = CircleShape,
-                                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp, end = 4.dp).height(10.dp)
+                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 4.dp).height(4.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.CenterStart) {
                                         Surface(color = cs.primary, shape = CircleShape,
@@ -817,8 +820,7 @@ fun PathPicker(start: String, pickFile: Boolean, title: String? = null, onDismis
                         modifier = Modifier.fillMaxWidth().pop()
                     ) {
                         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (img && !dir) DiskImageIcon()
-                            else Badge(if (dir) Ic.Folder else Ic.File, if (dir) Hue.Blue else Hue.Slate)
+                            Badge(if (dir) Ic.Folder else if (img) Ic.Disc else Ic.File, if (dir) Hue.Blue else if (img) Hue.Green else Hue.Slate)
                             Spacer(Modifier.width(14.dp))
                             Text(nm, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }

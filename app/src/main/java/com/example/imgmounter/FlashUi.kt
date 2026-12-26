@@ -89,15 +89,16 @@ fun FlashScreen() {
                                 val need = dir.length()
                                 if (st.usableSpace < need + (256L shl 20)) throw IOException("Not enough free space to unpack the ISO (" + human(need) + " needed)")
                                 phase = "Unpacking ISO"
-                                extractIso(ctx.applicationInfo.nativeLibraryDir + "/lib7zz.so", dir, st, cancel) { f -> frac = f }
+                                extractIso(ctx.applicationInfo.nativeLibraryDir + "/lib7zz.so", dir, st, cancel) { f -> Live.bytes((f * File(source).length()).toLong()); frac = f }
                                 dir = st
                             }
                             phase = if (wtg) "Writing Windows To Go drive" else "Writing Windows installer"; frac = 0f
-                            if (wtg) buildWtgMedia(dir, sink, vlabel, wtgIndex.toIntOrNull() ?: 1, (wtgGb.toLongOrNull() ?: 32L) shl 30, cancel) { d, t -> frac = if (t > 0) d.toFloat() / t else -1f }
-                            else buildWindowsMedia(dir, sink, extraBytes, BootOptions(gpt, vlabel, cluster, fs), if (fs != "fat32") loadEspTree(ctx.assets) else null, cancel) { d, t -> frac = if (t > 0) d.toFloat() / t else -1f }
+                            if (wtg) buildWtgMedia(dir, sink, vlabel, wtgIndex.toIntOrNull() ?: 1, (wtgGb.toLongOrNull() ?: 32L) shl 30, cancel) { d, t -> Live.bytes(d); frac = if (t > 0) d.toFloat() / t else -1f }
+                            else buildWindowsMedia(dir, sink, extraBytes, BootOptions(gpt, vlabel, cluster, fs), if (fs != "fat32") loadEspTree(ctx.assets) else null, cancel) { d, t -> Live.bytes(d); frac = if (t > 0) d.toFloat() / t else -1f }
                         } else {
                             phase = "Writing image"
-                            flashBlocking(source, sink, cancel) { d, t -> frac = if (t > 0) d.toFloat() / t else -1f }
+                            Live.add(source.substringAfterLast('/'))
+                            flashBlocking(source, sink, cancel) { d, t -> Live.bytes(d); frac = if (t > 0) d.toFloat() / t else -1f }
                         }
                     } catch (e: Exception) {
                         if (usbDrive == null) { sink.close(); File(outPath).delete() }
@@ -106,6 +107,7 @@ fun FlashScreen() {
                 }
             } catch (e: CancellationException) { "Cancelled" }
             catch (e: Exception) { "Failed: " + (e.message ?: e.javaClass.simpleName) }
+                if (status.isNotEmpty()) Outcome.message = status
             running = false
         } }
     }

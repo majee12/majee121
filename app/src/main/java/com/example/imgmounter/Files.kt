@@ -3,26 +3,31 @@ package com.example.imgmounter
 /** File operations run as root in the global mount namespace, so mounted images are reachable too. */
 suspend fun pasteItems(srcs: List<String>, dest: String, move: Boolean): String {
     val script = """
-        echo "TOTAL @(find {{LIST}} 2>/dev/null | wc -l)"
+        echo "TOTAL @(du -sck {{LIST}} 2>/dev/null | tail -n 1 | cut -f1)"; base=0
         for s in {{LIST}}; do
           b=@{s##*/}; d={{DEST}}/@b; i=1
           while [ -e "@d" ]; do d={{DEST}}/@{b}_copy@i; i=@((i+1)); done
+          ( while sleep 1; do k=@(du -sk "@d" 2>/dev/null | cut -f1); echo "AT @((base + @{k:-0}))"; done ) & P=@!
           if [ "{{OP}}" = move ]; then mv -v "@s" "@d" || E=1; else cp -av "@s" "@d" 2>/dev/null || { rm -rf "@d"; cp -rv "@s" "@d" || E=1; }; fi
+          kill @P 2>/dev/null
+          k=@(du -sk "@d" 2>/dev/null | cut -f1); base=@((base + @{k:-0})); echo "AT @base"
         done
         [ -z "@E" ] && echo ok || echo fail
     """.trimIndent().replace("@", "$")
         .replace("{{LIST}}", srcs.joinToString(" ") { q(it) }).replace("{{DEST}}", q(dest)).replace("{{OP}}", if (move) "move" else "copy")
-    var total = 0
-    var done = 0
+    var total = 0L
     var why = ""
     val (_, o) = Root.stream(ns(script)) { line ->
         when {
-            line.startsWith("TOTAL ") -> { total = line.substringAfter(' ').trim().toIntOrNull() ?: 0; true }
-            line == "ok" || line == "fail" -> false
+            line.startsWith("TOTAL ") -> { total = line.substringAfter(' ').trim().toLongOrNull() ?: 0; true }
+            line.startsWith("AT ") -> {
+                val kb = line.substringAfter(' ').trim().toLongOrNull() ?: 0
+                Live.bytes(kb * 1024)
+                if (total > 0) Operation.fraction = (kb.toFloat() / total).coerceIn(0f, 1f)
+                true
+            }
             line.startsWith("cp:") || line.startsWith("mv:") -> { why = line; true }
             else -> {
-                done++
-                if (total > 0) Operation.fraction = (done.toFloat() / total).coerceAtMost(1f)
                 Live.add(line.trimEnd('\'', '"').substringAfterLast('/'))
                 true
             }

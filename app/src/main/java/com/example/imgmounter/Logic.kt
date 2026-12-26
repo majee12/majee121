@@ -288,6 +288,9 @@ suspend fun extract7z(bin: String, file: String, name: String, root: String = "/
         "@X" i >/dev/null 2>&1 || { cp "@B" /data/local/tmp/7zz 2>/dev/null && chmod 755 /data/local/tmp/7zz && X=/data/local/tmp/7zz; }
         "@X" i >/dev/null 2>&1 || { echo "7-Zip can't run on this device"; exit 1; }
         mkdir -p "@OUT"
+        base=@(du -sk "@OUT" 2>/dev/null | cut -f1)
+        ( while sleep 1; do k=@(du -sk "@OUT" 2>/dev/null | cut -f1); echo "AT @((@{k:-0} - @{base:-0}))"; done ) & P=@!
+        trap "kill @P 2>/dev/null" EXIT
         T=@("@X" l -slt "@IMG" 2>/dev/null | grep -m1 '^Type = ' | cut -d' ' -f3 | tr a-z A-Z)
         case "@T" in
           GPT|APM|MBR)
@@ -307,6 +310,10 @@ suspend fun extract7z(bin: String, file: String, name: String, root: String = "/
         .replace("{{BIN}}", q(bin)).replace("{{IMG}}", q(file)).replace("{{OUT}}", q(out))
     val percent = Regex("^(\\d{1,3})%")
     val (c, o) = Root.stream("sh -c " + q(script)) { line ->
+        if (line.startsWith("AT ")) {
+            line.substring(3).trim().toLongOrNull()?.let { if (it >= 0) Live.bytes(it * 1024) }
+            return@stream true
+        }
         val pct = percent.find(line)
         if (pct != null) Operation.fraction = pct.groupValues[1].toInt() / 100f
         val name = if (line.startsWith("- ")) line.drop(2) else if (pct != null && " - " in line) line.substringAfter(" - ") else null

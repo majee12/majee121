@@ -65,7 +65,10 @@ fun OperationScreen(title: String, steps: List<String>, step: Int, label: String
                     Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         val bar = Modifier.fillMaxWidth().height(6.dp)
                         if (fraction >= 0f) {
-                            Text("${(fraction.coerceIn(0f, 1f) * 100).toInt()}%", style = MaterialTheme.typography.titleLarge, color = cs.primary)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("${(fraction * 100).toInt().coerceIn(1, 100)}%", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = cs.primary)
+                                Text(Live.speed, style = MaterialTheme.typography.titleSmall)
+                            }
                             LinearProgressIndicator(progress = { fraction.coerceIn(0f, 1f) }, modifier = bar, strokeCap = StrokeCap.Round)
                         } else LinearProgressIndicator(modifier = bar, strokeCap = StrokeCap.Round)
                         Text(label.ifEmpty { "Working…" })
@@ -106,7 +109,8 @@ fun ProgressCard(label: String, fraction: Float, modifier: Modifier = Modifier, 
         Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(label.ifEmpty { "Working…" }, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = cs.onSecondaryContainer)
-                if (fraction >= 0f) Text("${(fraction.coerceIn(0f, 1f) * 100).toInt()}%", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = cs.primary)
+                if (Live.speed.isNotEmpty()) Text(Live.speed, Modifier.padding(end = 10.dp), style = MaterialTheme.typography.labelMedium)
+                if (fraction >= 0f) Text("${(fraction * 100).toInt().coerceIn(1, 100)}%", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = cs.primary)
             }
             if (fraction >= 0f) LinearProgressIndicator(
                 progress = { fraction.coerceIn(0f, 1f) },
@@ -114,6 +118,9 @@ fun ProgressCard(label: String, fraction: Float, modifier: Modifier = Modifier, 
             ) else LinearProgressIndicator(
                 modifier = Modifier.fillMaxWidth().height(6.dp), color = cs.primary, trackColor = cs.surface, strokeCap = StrokeCap.Round
             )
+            Live.lines.lastOrNull()?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             if (onCancel != null) TextButton(onCancel) { Text("Cancel") }
         }
     }

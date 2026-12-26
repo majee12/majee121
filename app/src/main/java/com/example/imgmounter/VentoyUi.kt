@@ -61,6 +61,7 @@ fun VentoyCard() {
                 withContext(Dispatchers.IO) { work { !isActive } }
             } catch (e: CancellationException) { "Cancelled" }
             catch (e: Exception) { "Failed: " + (e.message ?: e.javaClass.simpleName) }
+                if (status.isNotEmpty()) Outcome.message = status
             running = false
         } }
     }
@@ -96,7 +97,8 @@ fun VentoyCard() {
             val hasVentoy = try { detectVentoy(probe) != null } finally { probe.close() }
             if (!hasVentoy) throw IOException("That image has no Ventoy in it. Install Ventoy into it first")
             phase = "Writing image to drive"
-            flashBlocking(image, UsbSink(disk), cancel) { done, total -> frac = if (total > 0) done.toFloat() / total else -1f }
+            Live.add("Disk image")
+            flashBlocking(image, UsbSink(disk), cancel) { done, total -> Live.bytes(done); frac = if (total > 0) done.toFloat() / total else -1f }
             "Image written to the drive. Unplug and reconnect it."
         } finally { disk.close() }
     }

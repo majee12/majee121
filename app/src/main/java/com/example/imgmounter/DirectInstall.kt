@@ -107,7 +107,7 @@ suspend fun directInstall(cacheDir: File, chosen: String, index: Int, image: Str
     if (mbr && bytes / 512 > 0xFFFFFFFFL) return "MBR only works up to 2 TB. Choose GPT for this drive."
     Operation.begin("Installing…", if (usb != null) "Prepare drive" else if (existing) "Prepare disk" else "Create disk", "Apply Windows and boot files")
     if (usb == null && !existing) {
-        val (made, why) = createImage(image, bytes, "raw", "Windows") { Operation.at(0, "Creating the virtual disk", it) }
+        val (made, why) = createImage(image, bytes, "raw", "Windows") { Live.bytes((it * bytes).toLong()); Live.add(File(image).name); Operation.at(0, "Creating the virtual disk", it) }
         if (!made) return why
     }
 
@@ -269,6 +269,11 @@ suspend fun directInstall(cacheDir: File, chosen: String, index: Int, image: Str
         val m = progress.find(line)
         if (m != null) {
             if (m.groupValues[1] != stage) { stage = m.groupValues[1]; Live.add(stage) }
+            // "1234 MiB of 4567 MiB": the amount done, for the speed.
+            Regex("(\\d+) ([KMG])iB of").find(line)?.let {
+                val unit = when (it.groupValues[2]) { "K" -> 10; "M" -> 20; else -> 30 }
+                Live.bytes(it.groupValues[1].toLong() shl unit)
+            }
             Operation.at(1, line.removeSuffix(" done"), m.groupValues[2].toInt() / 100f)
         }
         m != null
@@ -319,6 +324,8 @@ fun DirectInstallCard() {
             result = try {
                 Background.working(ctx) { directInstall(ctx.cacheDir, from, index, image, gb, target, useMbr, reuse, useLegacyOnly) }
             } finally { Operation.busy.value = false }
+            // Anything but the success line is a failure, however the script worded it.
+            Outcome.message = if (result.startsWith("Windows applied") || Outcome.failed(result)) result else "Install failed: $result"
         }
     }
     if (confirm) {

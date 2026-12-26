@@ -111,6 +111,7 @@ fun downloadVentoy(ctx: Context, r: VentoyRelease, cancel: () -> Boolean, progre
                     val n = inp.read(buf)
                     if (n < 0) break
                     out.write(buf, 0, n); md.update(buf, 0, n); got += n
+                    Live.bytes(got.toLong()); Live.add("Ventoy " + r.version + " download")
                     progress(if (total > 0) got.toFloat() / total else -1f)
                 }
             }
@@ -240,7 +241,8 @@ private fun writeEfi(disk: BlockDev, image: File, start: Long, progress: (Float)
             inp.readFully(buf)
             disk.write(start + at, buf, 0, buf.size)
             at += buf.size / 512
-            progress(at.toFloat() / EFI_SECTORS)
+            Live.bytes(at.toLong() * 512); Live.add("ventoy.disk.img")
+        progress(at.toFloat() / EFI_SECTORS)
         }
     }
 }
