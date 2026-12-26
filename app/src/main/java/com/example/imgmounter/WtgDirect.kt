@@ -3,6 +3,8 @@ package com.example.imgmounter
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 // =============================================================================================
 // Windows To Go, direct-boot path. Steps 1 and 2 of 5:
@@ -43,6 +45,27 @@ fun wtgGpt(l: WtgLayout, label: String): Pair<ByteArray, ByteArray> =
         ),
         l.diskSectors
     )
+
+/**
+ * The same two partitions in an MBR table: an active FAT32 system partition, then NTFS. The head and tail are
+ * as long as GPT's and otherwise zero, so writing them also removes any old GPT from the drive.
+ */
+fun wtgMbr(l: WtgLayout, signature: Int): Pair<ByteArray, ByteArray> {
+    if (l.diskSectors > 0xFFFFFFFFL) throw IOException("MBR only works up to 2 TB. Choose GPT for this drive.")
+    val head = ByteArray((GPT_HEAD_SECTORS * SECTOR).toInt())
+    val m = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN)
+    MBR_BOOT_CODE.copyInto(head)                 // Legacy BIOS; UEFI firmware ignores it
+    m.putInt(440, signature)
+    fun entry(o: Int, active: Int, type: Int, lba: Long, n: Long) {
+        m.put(o, active.toByte()); m.put(o + 1, 0xFE.toByte()); m.put(o + 2, 0xFF.toByte()); m.put(o + 3, 0xFF.toByte())
+        m.put(o + 4, type.toByte()); m.put(o + 5, 0xFE.toByte()); m.put(o + 6, 0xFF.toByte()); m.put(o + 7, 0xFF.toByte())
+        m.putInt(o + 8, lba.toInt()); m.putInt(o + 12, n.toInt())
+    }
+    entry(446, 0x80, 0x0C, l.espLba, l.espSectors)
+    entry(462, 0x00, 0x07, l.ntfsLba, l.ntfsSectors)
+    m.put(510, 0x55); m.put(511, 0xAA.toByte())
+    return head to ByteArray((GPT_TAIL_SECTORS * SECTOR).toInt())
+}
 
 /**
  * Formats a standalone NTFS image of exactly [sectors] sectors in [file] with the bundled mkntfs.
