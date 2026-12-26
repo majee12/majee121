@@ -54,9 +54,9 @@ private fun catalog(url: String): List<MacRelease> {
 private suspend fun macReleases(suffix: String): List<MacRelease> = withContext(Dispatchers.IO) {
     fun load(s: String): List<MacRelease> {
         val base = "https://swscan.apple.com/content/catalogs/others/index-"
-        val main = catalog("${base}26$s-26$TAIL")
+        val main = catalog(base + (if (s.isEmpty()) "26" else "26$s-26") + TAIL)
         // The macOS 27 catalog address is a guess from Apple's pattern, so a failure is ignored.
-        val next = try { catalog("${base}27$s-27-26$TAIL") } catch (e: IOException) { emptyList() }
+        val next = try { catalog(base + (if (s.isEmpty()) "27-26" else "27$s-27-26") + TAIL) } catch (e: IOException) { emptyList() }
         return (main + next).distinctBy { it.url }
     }
     val all = load(suffix)
