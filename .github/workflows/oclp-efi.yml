@@ -1,0 +1,53 @@
+name: Build OCLP EFIs
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "One model to test (e.g. MacBookPro11,1), or all"
+        default: "MacBookPro11,1"
+      oclp:
+        description: "OpenCore Legacy Patcher tag"
+        default: "2.5.1"
+permissions:
+  contents: write
+jobs:
+  efi:
+    runs-on: macos-latest
+    env:
+      MODEL: ${{ inputs.model }}
+      OCLP: ${{ inputs.oclp }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Get OCLP
+        run: |
+          git clone --depth 1 --branch "$OCLP" https://github.com/dortania/OpenCore-Legacy-Patcher oclp
+          pip install -r oclp/requirements.txt
+      - name: Build EFIs
+        run: |
+          mkdir out
+          if [ "$MODEL" = all ]; then
+            MODELS=$(grep 'group(' app/src/main/java/com/example/imgmounter/MacBuilder.kt | grep -oE '(MacBook(Air|Pro)?|iMac(Pro)?|Macmini|MacPro|Xserve)[0-9]+,[0-9]+')
+          else MODELS="$MODEL"; fi
+          for M in $MODELS; do
+            touch marker; sleep 1
+            (cd oclp && python OpenCore-Patcher-GUI.command --build --model "$M") > "out/$M.log" 2>&1
+            CFG=$(find oclp "$TMPDIR" /tmp -path '*/EFI/OC/config.plist' -newer marker 2>/dev/null | head -n 1)
+            if [ -z "$CFG" ]; then echo "::warning::no EFI for $M"; tail -n 30 "out/$M.log"; continue; fi
+            ROOT=${CFG%/EFI/OC/config.plist}
+            (cd "$ROOT" && zip -qr "$GITHUB_WORKSPACE/out/${M/,/_}.zip" EFI)
+            rm -rf "$ROOT/EFI"
+          done
+          ls out/*.zip
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: oclp-efi-logs
+          path: out/*.log
+      - name: Publish
+        run: |
+          gh release view oclp-efi >/dev/null 2>&1 || gh release create oclp-efi --latest=false --title "OCLP EFIs" --notes "Built with OpenCore Legacy Patcher (BSD 3-Clause, Dortania), default settings."
+          gh release upload oclp-efi out/*.zip --clobber
