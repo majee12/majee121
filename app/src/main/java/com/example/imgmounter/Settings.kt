@@ -20,7 +20,8 @@ object Prefs {
     var black by mutableStateOf(false)
     var showHidden by mutableStateOf(true)
     var foldersFirst by mutableStateOf(true)
-    var sortBySize by mutableStateOf(false)
+    var sortKey by mutableStateOf("name")
+    var sortDesc by mutableStateOf(false)
     var folderSizes by mutableStateOf(true)
     var writable by mutableStateOf(false)
     var keepRunning by mutableStateOf(false)
@@ -33,16 +34,18 @@ object Prefs {
         black = p.getBoolean("black", false)
         showHidden = p.getBoolean("hidden", true)
         foldersFirst = p.getBoolean("folders_first", true)
-        sortBySize = p.getBoolean("sort_size", false)
-        folderSizes = p.getBoolean("folder_sizes", true)
+        val oldSize = p.getBoolean("sort_size", false)
+        sortKey = p.getString("sort_key", null) ?: if (oldSize) "size" else "name"
+        sortDesc = p.getBoolean("sort_desc", oldSize)
+        folderSizes = p.getBoolean("folder_sizes_v2", true)
         writable = p.getBoolean("writable", false)
         keepRunning = p.getBoolean("keep_running", false)
     }
 
     fun save() {
         store?.edit()?.putString("theme", theme)?.putBoolean("dynamic", dynamicColor)?.putBoolean("black", black)
-            ?.putBoolean("hidden", showHidden)?.putBoolean("folders_first", foldersFirst)?.putBoolean("sort_size", sortBySize)
-            ?.putBoolean("folder_sizes", folderSizes)?.putBoolean("writable", writable)
+            ?.putBoolean("hidden", showHidden)?.putBoolean("folders_first", foldersFirst)?.putString("sort_key", sortKey)?.putBoolean("sort_desc", sortDesc)
+            ?.putBoolean("folder_sizes_v2", folderSizes)?.putBoolean("writable", writable)
             ?.putBoolean("keep_running", keepRunning)?.apply()
     }
 }
@@ -76,7 +79,6 @@ fun SettingsDialog(onClose: () -> Unit) {
                 Text("Files", style = MaterialTheme.typography.titleSmall)
                 Toggle("Show hidden files", Prefs.showHidden) { Prefs.showHidden = it }
                 Toggle("Folders first", Prefs.foldersFirst) { Prefs.foldersFirst = it }
-                Toggle("Sort by size", Prefs.sortBySize) { Prefs.sortBySize = it }
                 Toggle("Calculate folder sizes", Prefs.folderSizes) { Prefs.folderSizes = it }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text("Mounting", style = MaterialTheme.typography.titleSmall)

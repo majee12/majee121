@@ -69,7 +69,7 @@ fun FlashScreen() {
 
     fun start() {
         job = scope.launch { Background.working(ctx) {
-            running = true; frac = -1f; phase = "Preparing"; status = ""
+            running = true; frac = -1f; phase = "Preparing"; status = ""; Live.clear()
             status = try {
                 val extraBytes = (extra.toLongOrNull() ?: 0L) shl 20
                 val usbDrive = if (toUsb) (drives.getOrNull(sel) ?: throw IOException("No USB drive selected")) else null

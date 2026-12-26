@@ -18,6 +18,33 @@ object Root {
             -1 to "Root (su) not available: ${e.message}"
         }
     }
+
+    /**
+     * Like [run], but hands every output line to [onLine] as it arrives (a carriage return ends a line too).
+     * Lines that [onLine] returns true for are used up; the last 30 of the others are returned.
+     */
+    suspend fun stream(cmd: String, onLine: (String) -> Boolean): Pair<Int, String> = withContext(Dispatchers.IO) {
+        try {
+            val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+            val tail = ArrayDeque<String>()
+            val line = StringBuilder()
+            fun end() {
+                val t = line.toString().trim(); line.setLength(0)
+                if (t.isNotEmpty() && !onLine(t)) { tail.addLast(t); if (tail.size > 30) tail.removeFirst() }
+            }
+            p.inputStream.bufferedReader().use { r ->
+                var c = r.read()
+                while (c >= 0) {
+                    if (c == '\r'.code || c == '\n'.code) end() else line.append(c.toChar())
+                    c = r.read()
+                }
+            }
+            end()
+            p.waitFor() to tail.joinToString("\n")
+        } catch (e: Exception) {
+            -1 to "Root (su) not available: ${e.message}"
+        }
+    }
 }
 
 fun q(s: String) = "'" + s.replace("'", "'\\''") + "'"
@@ -265,19 +292,26 @@ suspend fun extract7z(bin: String, file: String, name: String, root: String = "/
         case "@T" in
           GPT|APM|MBR)
             P="@OUT/.parts"; mkdir -p "@P"
-            "@X" x -y -o"@P" "@IMG" >/dev/null 2>&1
+            "@X" x -y -bb1 -bsp1 -o"@P" "@IMG" 2>&1
             for f in "@P"/*; do
               [ -f "@f" ] || continue
               n=@{f##*/}; mkdir -p "@OUT/@{n%.*}"
-              "@X" x -y -o"@OUT/@{n%.*}" "@f" >/dev/null 2>&1
+              "@X" x -y -bb1 -bsp1 -o"@OUT/@{n%.*}" "@f" 2>&1
             done
             rm -rf "@P" ;;
-          *) "@X" x -y -o"@OUT" "@IMG" >/dev/null 2>&1 ;;
+          *) "@X" x -y -bb1 -bsp1 -o"@OUT" "@IMG" 2>&1 ;;
         esac
         N=@(find "@OUT" -type f | wc -l)
         if [ "@N" -gt 0 ]; then echo "Extracted @N files to @OUT"; else echo "Nothing could be extracted (type: @T). It may be encrypted or unsupported."; exit 1; fi
     """.trimIndent().replace("@", "$")
         .replace("{{BIN}}", q(bin)).replace("{{IMG}}", q(file)).replace("{{OUT}}", q(out))
-    val (c, o) = Root.run("sh -c " + q(script))
+    val percent = Regex("^(\\d{1,3})%")
+    val (c, o) = Root.stream("sh -c " + q(script)) { line ->
+        val pct = percent.find(line)
+        if (pct != null) Operation.fraction = pct.groupValues[1].toInt() / 100f
+        val name = if (line.startsWith("- ")) line.drop(2) else if (pct != null && " - " in line) line.substringAfter(" - ") else null
+        if (name != null) Live.add(name)
+        pct != null || name != null
+    }
     return (c == 0) to o.lines().lastOrNull().orEmpty()
 }

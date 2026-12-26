@@ -134,6 +134,7 @@ class KeepAliveService : Service() {
                 setTextViewText(R.id.percent, "$percent%")
                 setViewVisibility(R.id.percent, if (percent >= 0) View.VISIBLE else View.GONE)
                 setTextViewText(R.id.label, text)
+                setTextViewText(R.id.file, Live.lines.lastOrNull().orEmpty())
             }
             b.setStyle(Notification.DecoratedCustomViewStyle()).setCustomContentView(small).setCustomBigContentView(big)
         }

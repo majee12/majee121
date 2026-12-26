@@ -26,6 +26,7 @@ class NtfsPlan(
             if (item.mem != null) sink.write(item.mem, 0, item.mem.size)
             else {
                 val n = item.node!!
+                Live.add(n.name)
                 n.content!!.writeTo(sink, cancel) { b -> done += b; progress(done) }
                 val pad = item.nclus.toLong() * clusterBytes - n.size
                 if (pad > 0) sink.zeros(pad)

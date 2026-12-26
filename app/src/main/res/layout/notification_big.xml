@@ -17,13 +17,13 @@
         android:singleLine="true"
         android:ellipsize="end"
         android:textAppearance="@android:style/TextAppearance.Material.Notification.Title"
-        android:textSize="28sp"
+        android:textSize="16sp"
         android:textColor="@color/progress_bar" />
     <ProgressBar
         android:id="@+id/bar"
         style="@android:style/Widget.ProgressBar.Horizontal"
         android:layout_width="match_parent"
-        android:layout_height="12dp"
+        android:layout_height="6dp"
         android:layout_marginTop="6dp"
         android:max="100"
         android:progressDrawable="@drawable/notification_progress" />
@@ -31,7 +31,7 @@
         android:id="@+id/busy"
         style="@android:style/Widget.ProgressBar.Horizontal"
         android:layout_width="match_parent"
-        android:layout_height="12dp"
+        android:layout_height="6dp"
         android:layout_marginTop="6dp"
         android:indeterminate="true"
         android:indeterminateTint="@color/progress_bar"
@@ -42,5 +42,12 @@
         android:layout_height="wrap_content"
         android:singleLine="true"
         android:ellipsize="end"
+        android:textAppearance="@android:style/TextAppearance.Material.Notification" />
+    <TextView
+        android:id="@+id/file"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:singleLine="true"
+        android:ellipsize="start"
         android:textAppearance="@android:style/TextAppearance.Material.Notification" />
 </LinearLayout>

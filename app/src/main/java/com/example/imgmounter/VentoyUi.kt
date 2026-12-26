@@ -56,7 +56,7 @@ fun VentoyCard() {
 
     fun background(first: String, work: suspend (() -> Boolean) -> String) {
         job = Background.scope.launch { Background.working(ctx) {
-            running = true; canCancel = true; frac = -1f; phase = first; status = ""
+            running = true; canCancel = true; frac = -1f; phase = first; status = ""; Live.clear()
             status = try {
                 withContext(Dispatchers.IO) { work { !isActive } }
             } catch (e: CancellationException) { "Cancelled" }

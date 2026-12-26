@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -137,7 +138,9 @@ fun App(resumeTick: Int = 0) {
     var tab by remember { mutableIntStateOf(0) }
     var settings by remember { mutableStateOf(false) }
     var propsFor by remember { mutableStateOf<String?>(null) }
-    var path by remember { mutableStateOf("/sdcard") }
+    var history by remember { mutableStateOf(listOf("/sdcard")) } // folders visited, newest last
+    val path = history.last()
+    fun go(dir: String) { if (dir != history.last()) history = history + dir }
     var mounts by remember { mutableStateOf(listOf<Mount>()) }
     var busy by Operation.busy
     var pick by remember { mutableStateOf<String?>(null) }
@@ -165,12 +168,12 @@ fun App(resumeTick: Int = 0) {
     }
     LaunchedEffect(Unit) { refresh() }
 
-    // Swiping back never closes the app: it goes up a folder, then back to Browse, and then stays put.
+    // Swiping back never closes the app: it returns to Browse, then to the previous folder, and then stays put.
     // Declared before the screens, so their own back handling (such as clearing a selection) comes first.
     androidx.activity.compose.BackHandler {
         when {
             tab != 0 -> tab = 0
-            path.trimEnd('/') != "/sdcard" && path != "/" -> path = path.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }
+            history.size > 1 -> history = history.dropLast(1)
             else -> scope.launch { snack.currentSnackbarData?.dismiss(); snack.showSnackbar("Use the home gesture to leave the app") }
         }
     }
@@ -215,8 +218,8 @@ fun App(resumeTick: Int = 0) {
             if (!storageOk && !askStorage) StorageBanner { grantStorage() }
             Box(Modifier.weight(1f)) {
                 when (tab) {
-                    0 -> Browse(path, clip, { clip = it }, { path = it }, { pick = it }, { b -> job { b() } })
-                    1 -> MountedList(mounts, onOpen = { path = disp(it); tab = 0 }) { m -> job { p -> p.begin("Unmounting…", "Unmount"); unmountImage(m) } }
+                    0 -> Browse(path, clip, { clip = it }, { go(it) }, { pick = it }, { b -> job { b() } })
+                    1 -> MountedList(mounts, onOpen = { go(disp(it)); tab = 0 }) { m -> job { p -> p.begin("Unmounting…", "Unmount"); unmountImage(m) } }
                     2 -> CreateScreen { file, bytes, fs, label, mnt, mode, src ->
                         job { p ->
                             if (mounts.any { it.file == realPath(file) }) "Unmount that image first"
@@ -321,7 +324,7 @@ fun App(resumeTick: Int = 0) {
             job { p ->
                 p.begin("Extracting…", "Extract files")
                 val r = extract7z(ctx.applicationInfo.nativeLibraryDir + "/lib7zz.so", f, nm, dest)
-                if (r.first) { path = extractDir(nm, dest); tab = 0 }
+                if (r.first) { go(extractDir(nm, dest)); tab = 0 }
                 r.second
             }
         }
@@ -363,7 +366,8 @@ fun Browse(
     var tick by remember { mutableIntStateOf(0) }
     var items by remember(path) { mutableStateOf(listOf<String>()) }
     var err by remember(path) { mutableStateOf<String?>(null) }
-    LaunchedEffect(path, tick) { val (l, e) = listDir(path); items = l; err = e }
+    var refreshing by remember(path) { mutableStateOf(false) }
+    LaunchedEffect(path, tick) { val (l, e) = listDir(path); items = l; err = e; refreshing = false }
     var sizes by remember(path) { mutableStateOf(mapOf<String, Long>()) }
     var sizing by remember(path) { mutableStateOf(true) }
     // Files are quick, so show them first; adding up folders can take a while.
@@ -384,14 +388,48 @@ fun Browse(
     var targets by remember { mutableStateOf(listOf<String>()) }
     var input by remember { mutableStateOf("") }
     var jump by remember { mutableStateOf(false) }
-    var shown = items.filter { Prefs.showHidden || !it.startsWith(".") }
-    if (Prefs.sortBySize) shown = shown.sortedByDescending { sizes[it.trimEnd('/')] ?: 0L }
+    var searching by remember(path) { mutableStateOf(false) }
+    var query by remember(path) { mutableStateOf("") }
+    var wanted by remember(path) { mutableStateOf("") } // the text being searched for in subfolders
+    var found by remember(path) { mutableStateOf<List<String>?>(null) }
+    var busySearch by remember(path) { mutableStateOf(false) }
+    var sortMenu by remember { mutableStateOf(false) }
+    var times by remember(path) { mutableStateOf(mapOf<String, Long>()) }
+    LaunchedEffect(path, tick, Prefs.sortKey) { if (Prefs.sortKey == "date") times = entryTimes(path) }
+    LaunchedEffect(path, tick, wanted) {
+        found = null
+        if (wanted.isNotEmpty()) {
+            busySearch = true
+            found = searchTree(path, wanted)
+            busySearch = false
+        } else busySearch = false
+    }
+    fun base(n: String) = n.trimEnd('/').substringAfterLast('/')
+    var shown = (found ?: items.filter { query.isBlank() || base(it).contains(query.trim(), ignoreCase = true) })
+        .filter { Prefs.showHidden || !base(it).startsWith(".") }
+    val byName = compareBy<String> { base(it).lowercase() }
+    val order = when (Prefs.sortKey) {
+        "size" -> compareBy<String> { sizes[it.trimEnd('/')] ?: 0L }.then(byName)
+        "date" -> compareBy<String> { times[it.trimEnd('/')] ?: 0L }.then(byName)
+        "type" -> compareBy<String> { if (it.endsWith("/")) "" else base(it).substringAfterLast('.', "").lowercase() }.then(byName)
+        else -> byName
+    }
+    shown = shown.sortedWith(if (Prefs.sortDesc) order.reversed() else order)
     if (Prefs.foldersFirst) shown = shown.sortedByDescending { it.endsWith("/") }
+    fun closeSearch() { searching = false; query = ""; wanted = "" }
+    fun sortBy(key: String) {
+        // Picking the same order again flips it; sizes and dates start with the largest and newest.
+        Prefs.sortDesc = if (Prefs.sortKey == key) !Prefs.sortDesc else key == "size" || key == "date"
+        Prefs.sortKey = key
+        Prefs.save()
+        sortMenu = false
+    }
     val imgExt = setOf("img", "iso", "raw", "dmg", "sqsh", "squashfs")
     fun full(n: String) = path.trimEnd('/') + "/" + n.trimEnd('/')
     fun doJob(block: suspend () -> String) = onJob { val m = block(); tick++; m }
 
-    // Back leaves selection mode first.
+    // Back closes the search; selection mode, registered after it, is left first.
+    androidx.activity.compose.BackHandler(searching) { closeSearch() }
     androidx.activity.compose.BackHandler(sel.isNotEmpty()) { sel = emptySet() }
 
     Box(Modifier.fillMaxSize()) {
@@ -417,6 +455,19 @@ fun Browse(
                             Text("Location", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                             Text(path, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
+                        IconButton({ if (searching) closeSearch() else searching = true }) { Icon(if (searching) Ic.Close else Ic.Search, "Search") }
+                        Box {
+                            IconButton({ sortMenu = true }) { Icon(Ic.Sort, "Sort") }
+                            DropdownMenu(sortMenu, { sortMenu = false }) {
+                                listOf("name" to "Name", "size" to "Size", "date" to "Date modified", "type" to "Type").forEach { (key, label) ->
+                                    val arrow = if (Prefs.sortKey != key) "" else if (Prefs.sortDesc) "  ↓" else "  ↑"
+                                    DropdownMenuItem({ Text(label + arrow) }, { sortBy(key) })
+                                }
+                                HorizontalDivider()
+                                DropdownMenuItem({ Text((if (Prefs.foldersFirst) "✓ " else "") + "Folders first") }, { Prefs.foldersFirst = !Prefs.foldersFirst; Prefs.save(); sortMenu = false })
+                                DropdownMenuItem({ Text((if (Prefs.showHidden) "✓ " else "") + "Show hidden files") }, { Prefs.showHidden = !Prefs.showHidden; Prefs.save(); sortMenu = false })
+                            }
+                        }
                         IconButton({ input = ""; dlg = "newfile" }) { Icon(Ic.File, "New text file") }
                     }
                     Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -425,6 +476,13 @@ fun Browse(
                         }
                         FilledTonalButton({ onPath("/sdcard") }) { Text("Internal storage") }
                     }
+                }
+                if (searching) {
+                    OutlinedTextField(query, { query = it; wanted = "" }, Modifier.fillMaxWidth().padding(top = 8.dp),
+                        label = { Text("Search this folder") }, singleLine = true)
+                    TextButton({ wanted = query.trim() }, enabled = query.isNotBlank() && !busySearch) { Text("Search subfolders too") }
+                    if (busySearch) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    found?.let { Text(if (it.size >= 500) "First 500 matches shown" else "${it.size} found", style = MaterialTheme.typography.bodySmall) }
                 }
                 clip?.let { c ->
                     HorizontalDivider(Modifier.padding(vertical = 10.dp), color = cs.outlineVariant)
@@ -436,43 +494,54 @@ fun Browse(
                 }
             }
         }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            err?.let { item { Text(it, Modifier.padding(16.dp), color = cs.error) } }
-            if (err == null && shown.isEmpty()) item { Text("Empty folder", Modifier.padding(16.dp), color = cs.onSurfaceVariant) }
-            itemsIndexed(shown, key = { _, n -> n }) { i, n ->
-                val biggest = items.filter { it.endsWith("/") }.maxOfOrNull { sizes[it.trimEnd('/')] ?: 0L } ?: 0L
-                val dir = n.endsWith("/")
-                val name = n.trimEnd('/')
-                val fp = full(n)
-                val img = name.substringAfterLast('.', "").lowercase() in imgExt
-                val picked = fp in sel
-                val shape = segShape(i, shown.size)
-                Surface(
-                    shape = shape, color = if (picked) cs.secondaryContainer else cs.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth().clip(shape).combinedClickable(
-                        // Tap: open a folder or show a file's action window. Hold: start or extend a selection.
-                        onClick = { if (sel.isNotEmpty()) sel = if (picked) sel - fp else sel + fp else if (dir) onPath(fp) else menu = fp },
-                        onLongClick = { sel = if (picked) sel - fp else sel + fp }
-                    )
-                ) {
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Badge(if (picked) Ic.Check else if (dir) Ic.Folder else FileKind.of(name).icon,
-                            if (picked) cs.primary else if (dir) Hue.Blue else FileKind.of(name).color)
-                        Spacer(Modifier.width(14.dp))
-                        val bytes = sizes[name]
-                        Column(Modifier.weight(1f)) {
-                            Text(name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(if (dir) "Folder" else FileKind.of(name).label, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                            // How big this folder is compared with the largest one here.
-                            if (dir && bytes != null && biggest > 0) LinearProgressIndicator(
-                                progress = { (bytes.toFloat() / biggest).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 12.dp).height(2.dp),
-                                color = cs.primary, trackColor = cs.surfaceContainerHighest, strokeCap = StrokeCap.Round
-                            )
+        // Swipe down on the list to read the folder again.
+        PullToRefreshBox(isRefreshing = refreshing, onRefresh = { refreshing = true; tick++ }, modifier = Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                err?.let { item { Text(it, Modifier.padding(16.dp), color = cs.error) } }
+                if (err == null && shown.isEmpty() && !busySearch) item { Text(if (query.isBlank()) "Empty folder" else "No matches", Modifier.padding(16.dp), color = cs.onSurfaceVariant) }
+                itemsIndexed(shown, key = { _, n -> n }) { i, n ->
+                    val biggest = items.filter { it.endsWith("/") }.maxOfOrNull { sizes[it.trimEnd('/')] ?: 0L } ?: 0L
+                    val dir = n.endsWith("/")
+                    val name = n.trimEnd('/')
+                    val title = name.substringAfterLast('/')
+                    val fp = full(n)
+                    val img = name.substringAfterLast('.', "").lowercase() in imgExt
+                    val picked = fp in sel
+                    val shape = segShape(i, shown.size)
+                    Surface(
+                        shape = shape, color = if (picked) cs.secondaryContainer else cs.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth().clip(shape).combinedClickable(
+                            // Tap: open a folder or show a file's action window. Hold: start or extend a selection.
+                            onClick = { if (sel.isNotEmpty()) sel = if (picked) sel - fp else sel + fp else if (dir) onPath(fp) else menu = fp },
+                            onLongClick = { sel = if (picked) sel - fp else sel + fp }
+                        )
+                    ) {
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (!picked && !dir && FileKind.of(name) == FileKind.DiskImage) DiskImageIcon()
+                            else Badge(if (picked) Ic.Check else if (dir) Ic.Folder else FileKind.of(name).icon,
+                                if (picked) cs.primary else if (dir) Hue.Blue else FileKind.of(name).color)
+                            Spacer(Modifier.width(14.dp))
+                            val bytes = sizes[name]
+                            Column(Modifier.weight(1f)) {
+                                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val changed = if (Prefs.sortKey == "date") times[name]?.let { " · " + java.text.DateFormat.getDateInstance().format(java.util.Date(it * 1000)) }.orEmpty() else ""
+                                val where = if (name != title) " · in " + name.substringBeforeLast('/') else ""
+                                Text((if (dir) "Folder" else FileKind.of(name).label) + changed + where, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                                // Material You capacity bar: this folder's size compared with the largest one here.
+                                if (dir && bytes != null && biggest > 0) Surface(
+                                    color = cs.secondaryContainer, shape = CircleShape,
+                                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp, end = 4.dp).height(10.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.CenterStart) {
+                                        Surface(color = cs.primary, shape = CircleShape,
+                                            modifier = Modifier.fillMaxWidth((bytes.toFloat() / biggest).coerceIn(0.03f, 1f)).fillMaxHeight()) {}
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            if (bytes != null) Pill(human(bytes), if (dir) cs.primaryContainer else cs.surfaceContainerHighest, if (dir) cs.onPrimaryContainer else cs.onSurface)
+                            else if (dir && sizing && Prefs.folderSizes && found == null) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                         }
-                        Spacer(Modifier.width(8.dp))
-                        if (bytes != null) Pill(human(bytes), if (dir) cs.primaryContainer else cs.surfaceContainerHighest, if (dir) cs.onPrimaryContainer else cs.onSurface)
-                        else if (dir && sizing && Prefs.folderSizes) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     }
                 }
             }
@@ -748,7 +817,8 @@ fun PathPicker(start: String, pickFile: Boolean, title: String? = null, onDismis
                         modifier = Modifier.fillMaxWidth().pop()
                     ) {
                         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Badge(if (dir) Ic.Folder else if (img) Ic.Disc else Ic.File, if (dir) Hue.Blue else if (img) Hue.Green else Hue.Slate)
+                            if (img && !dir) DiskImageIcon()
+                            else Badge(if (dir) Ic.Folder else Ic.File, if (dir) Hue.Blue else Hue.Slate)
                             Spacer(Modifier.width(14.dp))
                             Text(nm, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }

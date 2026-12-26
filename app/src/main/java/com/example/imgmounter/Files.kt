@@ -3,17 +3,39 @@ package com.example.imgmounter
 /** File operations run as root in the global mount namespace, so mounted images are reachable too. */
 suspend fun pasteItems(srcs: List<String>, dest: String, move: Boolean): String {
     val script = """
+        echo "TOTAL @(find {{LIST}} 2>/dev/null | wc -l)"
         for s in {{LIST}}; do
           b=@{s##*/}; d={{DEST}}/@b; i=1
           while [ -e "@d" ]; do d={{DEST}}/@{b}_copy@i; i=@((i+1)); done
-          if [ "{{OP}}" = move ]; then mv "@s" "@d" || E=1; else cp -a "@s" "@d" 2>/dev/null || cp -r "@s" "@d" || E=1; fi
+          if [ "{{OP}}" = move ]; then mv -v "@s" "@d" || E=1; else cp -av "@s" "@d" 2>/dev/null || { rm -rf "@d"; cp -rv "@s" "@d" || E=1; }; fi
         done
         [ -z "@E" ] && echo ok || echo fail
     """.trimIndent().replace("@", "$")
         .replace("{{LIST}}", srcs.joinToString(" ") { q(it) }).replace("{{DEST}}", q(dest)).replace("{{OP}}", if (move) "move" else "copy")
-    val (_, o) = Root.run(ns(script))
+    var total = 0
+    var done = 0
+    var why = ""
+    val (_, o) = Root.stream(ns(script)) { line ->
+        when {
+            line.startsWith("TOTAL ") -> { total = line.substringAfter(' ').trim().toIntOrNull() ?: 0; true }
+            line == "ok" || line == "fail" -> false
+            line.startsWith("cp:") || line.startsWith("mv:") -> { why = line; true }
+            else -> {
+                done++
+                if (total > 0) Operation.fraction = (done.toFloat() / total).coerceAtMost(1f)
+                Live.add(line.trimEnd('\'', '"').substringAfterLast('/'))
+                true
+            }
+        }
+    }
     val n = srcs.size
-    return if (o.endsWith("ok")) "${if (move) "Moved" else "Copied"} $n item${if (n > 1) "s" else ""}" else "Some items could not be ${if (move) "moved" else "copied"}"
+    val failed = "Some items could not be ${if (move) "moved" else "copied"}"
+    return when {
+        o.endsWith("ok") -> "${if (move) "Moved" else "Copied"} $n item${if (n > 1) "s" else ""}"
+        "Read-only file system" in why -> "This image is mounted read-only. Unmount it, then mount it again with writing turned on."
+        why.isNotEmpty() -> "$failed: ${why.takeLast(200)}"
+        else -> failed
+    }
 }
 
 suspend fun deleteItems(srcs: List<String>): String {

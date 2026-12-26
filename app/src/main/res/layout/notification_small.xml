@@ -14,7 +14,7 @@
         android:id="@+id/bar"
         style="@android:style/Widget.ProgressBar.Horizontal"
         android:layout_width="match_parent"
-        android:layout_height="12dp"
+        android:layout_height="6dp"
         android:layout_marginTop="6dp"
         android:max="100"
         android:progressDrawable="@drawable/notification_progress" />
@@ -22,7 +22,7 @@
         android:id="@+id/busy"
         style="@android:style/Widget.ProgressBar.Horizontal"
         android:layout_width="match_parent"
-        android:layout_height="12dp"
+        android:layout_height="6dp"
         android:layout_marginTop="6dp"
         android:indeterminate="true"
         android:indeterminateTint="@color/progress_bar"

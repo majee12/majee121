@@ -77,7 +77,7 @@ fun imageProblem(file: File, source: File?, minGb: Int = 20): String? {
     return null
 }
 
-suspend fun directInstall(cacheDir: File, chosen: String, index: Int, image: String, gigabytes: Int, usb: UsbBlock? = null, mbr: Boolean = false, existing: Boolean = false): String {
+suspend fun directInstall(cacheDir: File, chosen: String, index: Int, image: String, gigabytes: Int, usb: UsbBlock? = null, mbr: Boolean = false, existing: Boolean = false, legacyOnly: Boolean = false): String {
     val dir = Drivers.nativeDir
     listOf("libwimlib.so", "libmkbcd.so", "libmkntfs.so").firstOrNull { !File(dir, it).exists() }
         ?.let { return "This build doesn't include $it. Check the driver build log." }
@@ -141,8 +141,15 @@ suspend fun directInstall(cacheDir: File, chosen: String, index: Int, image: Str
           cp @T/win/Windows/Boot/PCAT/bootmgr @T/esp/bootmgr && cp -r @T/win/Windows/Boot/Fonts @T/esp/Boot/ || fail 'Could not copy the BIOS boot files'
           {{BIN}}/libmkbcd.so @T/esp/Boot/BCD {{DISK}} {{EGUID}} {{WGUID}} bios || fail 'Could not create the BIOS BCD'
         else
-          echo NOBIOS
+          {{NOBIOS}}
         fi
+    """.trimIndent()
+    val efiFiles = if (mbr && legacyOnly) "" else """
+        B=@T/esp/EFI/Microsoft/Boot
+        mkdir -p @T/esp/EFI/Boot @B
+        cp @T/win/Windows/Boot/EFI/bootmgfw.efi @T/esp/EFI/Boot/bootx64.efi || fail 'bootmgfw.efi is missing from this Windows image'
+        cp @T/win/Windows/Boot/EFI/bootmgfw.efi @B/ && cp -r @T/win/Windows/Boot/Fonts @B/ || fail 'Could not copy boot files'
+        {{BIN}}/libmkbcd.so @B/BCD {{DISK}} {{EGUID}} {{WGUID}} || fail 'Could not create the BCD'
     """.trimIndent()
     val writeTables = """
         dd if={{HEAD}} of="@IMG" conv=notrunc 2>/dev/null || fail 'Could not write the partition table'
@@ -195,10 +202,10 @@ suspend fun directInstall(cacheDir: File, chosen: String, index: Int, image: Str
     // '@' stands for the shell's '$'.
     val script = """
         fail() { echo "@1"; exit 1; }
-        IMG={{IMG}}; SRC={{SRC}}; T=/mnt/imgmount/.direct; E=""; W=""; S=""
+        IMG={{IMG}}; SRC={{SRC}}; T=/mnt/imgmount/.direct; E=""; W=""; S=""; X=""
         cleanup() {
           umount @T/win 2>/dev/null; umount @T/esp 2>/dev/null
-          [ -n "@E" ] && losetup -d @E; [ -n "@W" ] && losetup -d @W; [ -n "@S" ] && losetup -d @S
+          [ -n "@E" ] && losetup -d @E; [ -n "@W" ] && losetup -d @W; [ -n "@S" ] && losetup -d @S; [ -n "@X" ] && rm -f "@X"
           rmdir @T/win @T/esp @T 2>/dev/null
         }
         trap cleanup EXIT
@@ -217,26 +224,34 @@ suspend fun directInstall(cacheDir: File, chosen: String, index: Int, image: Str
 {{BOOTSECTOR}}
         {{BIN}}/libmkntfs.so -Q -F -L Windows -p {{WLBA}} -H 255 -S 63 @W >/dev/null || fail 'mkntfs failed'
         if [ -n "{{SLEN}}" ]; then
-          S=@(losetup -f)
-          losetup -r -o {{SOFF}} -S {{SLEN}} @S "@SRC" 2>/dev/null || losetup -r -o {{SOFF}} --sizelimit {{SLEN}} @S "@SRC" || fail 'Could not open the image inside the ISO'
-          [ "@(blockdev --getsize64 @S)" = "{{SLEN}}" ] || fail 'The loop device cut off the Windows image'
-          SRC=@S
+          # The loop device can be busy (something else grabbed it, or it wasn't released yet): try a few.
+          for try in 1 2 3 4 5; do
+            S=@(losetup -f)
+            { losetup -r -o {{SOFF}} -S {{SLEN}} @S "@SRC" || losetup -r -o {{SOFF}} --sizelimit {{SLEN}} @S "@SRC"; } 2>/dev/null &&
+              [ "@(blockdev --getsize64 @S)" = "{{SLEN}}" ] && break
+            S=""; sleep 1
+          done
+          if [ -n "@S" ]; then SRC=@S
+          else
+            # No loop device: copy the Windows image out of the ISO instead. It is deleted afterwards.
+            X=/data/local/tmp/imgmounter-install.wim
+            dd if="@SRC" of="@X" bs=2048 skip=@(({{SOFF}} / 2048)) count=@(({{SLEN}} / 2048)) 2>/dev/null &&
+              [ "@(stat -c %s "@X")" = "{{SLEN}}" ] || fail 'Could not read the image from the ISO. Free up about 8 GB on the phone and try again'
+            SRC="@X"
+          fi
         fi
         [ -e "@SRC" ] || fail 'No install.wim or install.esd found'
-        OUT=@({{BIN}}/libwimlib.so apply "@SRC" {{INDEX}} @W 2>&1) || fail "Applying failed: @(echo "@OUT" | tail -n 2)"
+        {{BIN}}/libwimlib.so apply "@SRC" {{INDEX}} @W 2>&1 || fail 'Applying failed'
 {{STILLFREE}}
         mount -t ntfs3 @W @T/win 2>/dev/null || {{BIN}}/libntfs3g.so @W @T/win || fail 'Could not mount the new Windows partition'
         mount -t vfat @E @T/esp || fail 'Could not mount the EFI partition'
-        B=@T/esp/EFI/Microsoft/Boot
-        mkdir -p @T/esp/EFI/Boot @B
-        cp @T/win/Windows/Boot/EFI/bootmgfw.efi @T/esp/EFI/Boot/bootx64.efi || fail 'bootmgfw.efi is missing from this Windows image'
-        cp @T/win/Windows/Boot/EFI/bootmgfw.efi @B/ && cp -r @T/win/Windows/Boot/Fonts @B/ || fail 'Could not copy boot files'
-        {{BIN}}/libmkbcd.so @B/BCD {{DISK}} {{EGUID}} {{WGUID}} || fail 'Could not create the BCD'
+{{EFIFILES}}
 {{BIOSFILES}}
 {{FINISH}}
         echo DONE
     """.trimIndent().replace("{{PREPARE}}", prepare).replace("{{PARTITION}}", partitionFirst).replace("{{STILLFREE}}", stillFree).replace("{{FINISH}}", finish)
-        .replace("{{BOOTSECTOR}}", bootSector).replace("{{BIOSFILES}}", biosFiles).replace("@", "$")
+        .replace("{{EFIFILES}}", efiFiles).replace("{{BOOTSECTOR}}", bootSector).replace("{{BIOSFILES}}", biosFiles)
+        .replace("{{NOBIOS}}", if (legacyOnly) "fail 'This Windows image has no Legacy BIOS boot files. Use a 64-bit x86 Windows ISO'" else "echo NOBIOS").replace("@", "$")
         .replace("{{JUMP}}", q(jumpFile.path)).replace("{{HIDDEN}}", q(hiddenFile.path)).replace("{{CODE}}", q(codeFile.path))
         .replace("{{NAME}}", usb?.name ?: "").replace("{{SECTORS}}", usb?.sectors?.toString() ?: "")
         .replace("{{IMG}}", q(real)).replace("{{SRC}}", q(realPath(source)))
@@ -248,9 +263,18 @@ suspend fun directInstall(cacheDir: File, chosen: String, index: Int, image: Str
         .replace("{{BIN}}", q(dir))
         .replace("{{SOFF}}", (wim?.offset ?: 0).toString()).replace("{{SLEN}}", wim?.length?.toString() ?: "")
         .replace("{{DISK}}", bcdDisk).replace("{{EGUID}}", bcdEsp).replace("{{WGUID}}", bcdWindows)
-    val (code, out) = Root.run(ns(script))
+    val progress = Regex("^([^:]+): .*\\((\\d{1,3})%\\)")
+    var stage = ""
+    val (code, out) = Root.stream(ns(script)) { line ->
+        val m = progress.find(line)
+        if (m != null) {
+            if (m.groupValues[1] != stage) { stage = m.groupValues[1]; Live.add(stage) }
+            Operation.at(1, line.removeSuffix(" done"), m.groupValues[2].toInt() / 100f)
+        }
+        m != null
+    }
     withContext(Dispatchers.IO) { headFile.delete(); tailFile.delete(); jumpFile.delete(); hiddenFile.delete(); codeFile.delete() }
-    val modes = if (mbr && "NOBIOS" !in out) "UEFI or Legacy BIOS" else "UEFI only"
+    val modes = if (mbr && legacyOnly) "Legacy BIOS only" else if (mbr && "NOBIOS" !in out) "UEFI or Legacy BIOS" else "UEFI only"
     return if (code == 0) {
         if (usb != null) "Windows applied. Unplug the drive, connect it to the PC and boot from it ($modes)."
         else "Windows applied. Share the image from the USB tab, writable, and boot the PC from it ($modes)."
@@ -272,6 +296,7 @@ fun DirectInstallCard() {
     var oldImage by remember { mutableStateOf("") }
     var sourceDir by remember { mutableStateOf("") }
     var mbr by remember { mutableStateOf(false) }
+    var legacyOnly by remember { mutableStateOf(false) }
     var drives by remember { mutableStateOf<List<UsbBlock>>(emptyList()) }
     var drive by remember { mutableStateOf<UsbBlock?>(null) }
     var confirm by remember { mutableStateOf(false) }
@@ -287,11 +312,12 @@ fun DirectInstallCard() {
         val index = edition.toIntOrNull() ?: 1
         val gb = size.toIntOrNull() ?: 0
         val useMbr = mbr
+        val useLegacyOnly = mbr && legacyOnly
         result = ""
         Operation.reset(); Operation.busy.value = true
         Background.scope.launch {
             result = try {
-                Background.working(ctx) { directInstall(ctx.cacheDir, from, index, image, gb, target, useMbr, reuse) }
+                Background.working(ctx) { directInstall(ctx.cacheDir, from, index, image, gb, target, useMbr, reuse, useLegacyOnly) }
             } finally { Operation.busy.value = false }
         }
     }
@@ -311,11 +337,12 @@ fun DirectInstallCard() {
             Text("Windows To Go (experimental)", style = MaterialTheme.typography.titleMedium)
             Text("Applies Windows onto a USB drive, a new virtual disk or an existing .img. No installer runs on the PC. Secure Boot may need to be off.", style = MaterialTheme.typography.bodySmall)
             Text("Partition scheme", style = MaterialTheme.typography.labelMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PopChip(!mbr, { mbr = false }, { Text("GPT") })
-                PopChip(mbr, { mbr = true }, { Text("MBR") })
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PopChip(!mbr, { mbr = false; legacyOnly = false }, { Text("GPT") })
+                PopChip(mbr && !legacyOnly, { mbr = true; legacyOnly = false }, { Text("MBR") })
+                PopChip(mbr && legacyOnly, { mbr = true; legacyOnly = true }, { Text("Legacy only (old Mac)") })
             }
-            Text("GPT boots UEFI PCs. MBR also boots older Legacy BIOS PCs (experimental).", style = MaterialTheme.typography.bodySmall)
+            Text("GPT boots UEFI PCs. MBR boots UEFI and Legacy BIOS. Legacy only is for older Macs: write the drive, then fit it inside the Mac.", style = MaterialTheme.typography.bodySmall)
             PathField(source, "Windows ISO, install.wim or install.esd", true) { source = it; sourceDir = "" }
             PathField(sourceDir, "or extracted Windows folder", false) { sourceDir = it; source = "" }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

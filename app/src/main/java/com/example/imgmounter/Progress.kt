@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
@@ -26,7 +27,7 @@ class Prog {
     val busy = mutableStateOf(false)
     var steps by mutableStateOf(listOf<String>())
     var step by mutableIntStateOf(0)
-    fun reset() { label = ""; fraction = -1f; title = ""; steps = emptyList(); step = 0 }
+    fun reset() { Live.clear(); label = ""; fraction = -1f; title = ""; steps = emptyList(); step = 0 }
     fun begin(title: String, vararg steps: String) {
         reset(); this.title = title; this.steps = steps.toList(); label = steps.firstOrNull().orEmpty()
     }
@@ -62,12 +63,15 @@ fun OperationScreen(title: String, steps: List<String>, step: Int, label: String
                 Text("Keep IMG Mounter open and don't unplug any drive.")
                 Surface(color = cs.surfaceContainerLow, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        val bar = Modifier.fillMaxWidth().height(16.dp)
+                        val bar = Modifier.fillMaxWidth().height(6.dp)
                         if (fraction >= 0f) {
-                            Text("${(fraction.coerceIn(0f, 1f) * 100).toInt()}%", style = MaterialTheme.typography.displayMedium, color = cs.primary)
+                            Text("${(fraction.coerceIn(0f, 1f) * 100).toInt()}%", style = MaterialTheme.typography.titleLarge, color = cs.primary)
                             LinearProgressIndicator(progress = { fraction.coerceIn(0f, 1f) }, modifier = bar, strokeCap = StrokeCap.Round)
                         } else LinearProgressIndicator(modifier = bar, strokeCap = StrokeCap.Round)
                         Text(label.ifEmpty { "Working…" })
+                        Live.lines.forEach {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                         if (onCancel != null) TextButton(onCancel) { Text("Cancel") }
                     }
                 }
@@ -106,9 +110,9 @@ fun ProgressCard(label: String, fraction: Float, modifier: Modifier = Modifier, 
             }
             if (fraction >= 0f) LinearProgressIndicator(
                 progress = { fraction.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(12.dp), color = cs.primary, trackColor = cs.surface, strokeCap = StrokeCap.Round
+                modifier = Modifier.fillMaxWidth().height(6.dp), color = cs.primary, trackColor = cs.surface, strokeCap = StrokeCap.Round
             ) else LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth().height(12.dp), color = cs.primary, trackColor = cs.surface, strokeCap = StrokeCap.Round
+                modifier = Modifier.fillMaxWidth().height(6.dp), color = cs.primary, trackColor = cs.surface, strokeCap = StrokeCap.Round
             )
             if (onCancel != null) TextButton(onCancel) { Text("Cancel") }
         }

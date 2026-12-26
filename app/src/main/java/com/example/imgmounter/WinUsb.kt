@@ -185,6 +185,7 @@ class FatPlan(
             if (item.mem != null) sink.write(item.mem, 0, item.mem.size)
             else {
                 val n = item.node!!
+                Live.add(n.name)
                 n.content!!.writeTo(sink, cancel) { b -> done += b; progress(done) }
                 val pad = item.nclus.toLong() * clusterBytes - n.size
                 if (pad > 0) sink.zeros(pad)
@@ -523,7 +524,7 @@ fun buildWindowsMedia(dir: File, sink: Sink, extraBytes: Long, opts: BootOptions
 fun extractIso(bin: String, iso: File, out: File, cancel: () -> Boolean, progress: (Float) -> Unit) {
     // Run through the root shell, as the Extract button does: started straight from the app process, 7-Zip was
     // killed by SIGSYS (exit 159) on some phones. Output still streams back, so progress keeps working.
-    val cmd = listOf(bin, "x", "-y", "-bsp1", "-bso1", "-bse1", "-o" + out.absolutePath, iso.absolutePath)
+    val cmd = listOf(bin, "x", "-y", "-bb1", "-bsp1", "-bso1", "-bse1", "-o" + out.absolutePath, iso.absolutePath)
         .joinToString(" ") { q(it) }
     val pb = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true)
     val p = try { pb.start() } catch (e: IOException) {
@@ -539,7 +540,12 @@ fun extractIso(bin: String, iso: File, out: File, cancel: () -> Boolean, progres
             val t = sb.toString().trim(); sb.setLength(0)
             if (t.isEmpty()) return
             val m = pct.find(t)
-            if (m != null) { progress(m.groupValues[1].toFloat() / 100f); return }
+            if (m != null) {
+                progress(m.groupValues[1].toFloat() / 100f)
+                if (" - " in t) Live.add(t.substringAfter(" - "))
+                return
+            }
+            if (t.startsWith("- ")) Live.add(t.drop(2))
             if (t.startsWith("- ") || t.startsWith("T ") || t.startsWith("Extracting")) return
             if (problems.size < 6 && (t.contains("ERROR", true) || t.contains("WARNING", true) || t.contains("Can not", true) || t.contains("Cannot", true))) problems.add(t.take(160))
             tail.addLast(t.take(160)); if (tail.size > 4) tail.removeFirst()
