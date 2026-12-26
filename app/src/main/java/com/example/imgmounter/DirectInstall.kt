@@ -205,7 +205,7 @@ suspend fun directInstall(cacheDir: File, chosen: String, index: Int, image: Str
         IMG={{IMG}}; SRC={{SRC}}; T=/mnt/imgmount/.direct; E=""; W=""; S=""; X=""
         cleanup() {
           umount @T/win 2>/dev/null; umount @T/esp 2>/dev/null
-          [ -n "@E" ] && losetup -d @E; [ -n "@W" ] && losetup -d @W; [ -n "@S" ] && losetup -d @S; [ -n "@X" ] && rm -f "@X"
+          [ -n "@E" ] && losetup -d @E; [ -n "@W" ] && losetup -d @W; [ -n "@S" ] && losetup -d @S; [ -n "@X" ] && rm -f "@X"; rm -f @T/source.iso
           rmdir @T/win @T/esp @T 2>/dev/null
         }
         trap cleanup EXIT
@@ -220,23 +220,33 @@ suspend fun directInstall(cacheDir: File, chosen: String, index: Int, image: Str
         }
         attach {{EOFF}} {{ELEN}} || fail 'No usable loop device for the EFI partition'; E=@D
         attach {{WOFF}} {{WLEN}} || fail 'No usable loop device for the Windows partition'; W=@D
-        newfs_msdos -F 32 -c 2 -L EFI @E >/dev/null || fail 'Could not format the EFI partition'
+        newfs_msdos -F 32 -c 2 -L EFI @E >/dev/null 2>&1 || fail 'Could not format the EFI partition'
 {{BOOTSECTOR}}
         {{BIN}}/libmkntfs.so -Q -F -L Windows -p {{WLBA}} -H 255 -S 63 @W >/dev/null || fail 'mkntfs failed'
         if [ -n "{{SLEN}}" ]; then
-          # The loop device can be busy (something else grabbed it, or it wasn't released yet): try a few.
-          for try in 1 2 3 4 5; do
+          # A short link, in case losetup can't cope with a very long ISO name.
+          ln -sf "@SRC" @T/source.iso
+          # The loop device can be busy, so try fresh ones. The last attempts leave out the size limit:
+          # the device then runs to the end of the ISO, which wimlib doesn't mind.
+          LERR=""
+          for try in 1 2 3 4 5 6; do
             S=@(losetup -f)
-            { losetup -r -o {{SOFF}} -S {{SLEN}} @S "@SRC" || losetup -r -o {{SOFF}} --sizelimit {{SLEN}} @S "@SRC"; } 2>/dev/null &&
-              [ "@(blockdev --getsize64 @S)" = "{{SLEN}}" ] && break
+            if [ @try -le 4 ]; then
+              LERR=@(losetup -r -o {{SOFF}} -S {{SLEN}} @S @T/source.iso 2>&1) && [ "@(blockdev --getsize64 @S)" = "{{SLEN}}" ] && break
+            else
+              LERR=@(losetup -r -o {{SOFF}} @S @T/source.iso 2>&1) && break
+            fi
             S=""; sleep 1
           done
           if [ -n "@S" ]; then SRC=@S
           else
             # No loop device: copy the Windows image out of the ISO instead. It is deleted afterwards.
             X=/data/local/tmp/imgmounter-install.wim
-            dd if="@SRC" of="@X" bs=2048 skip=@(({{SOFF}} / 2048)) count=@(({{SLEN}} / 2048)) 2>/dev/null &&
-              [ "@(stat -c %s "@X")" = "{{SLEN}}" ] || fail 'Could not read the image from the ISO. Free up about 8 GB on the phone and try again'
+            echo "Copying the Windows image out of the ISO"
+            { dd if="@SRC" of="@X" bs=1M iflag=skip_bytes,count_bytes skip={{SOFF}} count={{SLEN}} 2>/dev/null ||
+              DERR=@(dd if="@SRC" of="@X" bs=2048 skip={{SBLOCK}} count={{SCOUNT}} 2>&1); } &&
+              [ "@(stat -c %s "@X")" = "{{SLEN}}" ] ||
+              fail "Could not get the Windows image out of the ISO. It needs {{SMB}} MB free on the phone. Loop: @LERR. Copy: @DERR"
             SRC="@X"
           fi
         fi
@@ -262,6 +272,9 @@ suspend fun directInstall(cacheDir: File, chosen: String, index: Int, image: Str
         .replace("{{WLBA}}", layout.ntfsLba.toString()).replace("{{INDEX}}", index.toString())
         .replace("{{BIN}}", q(dir))
         .replace("{{SOFF}}", (wim?.offset ?: 0).toString()).replace("{{SLEN}}", wim?.length?.toString() ?: "")
+        // Worked out here: Android's shell arithmetic is 32-bit and overflows on images over 2 GB.
+        .replace("{{SBLOCK}}", ((wim?.offset ?: 0) / 2048).toString()).replace("{{SCOUNT}}", ((wim?.length ?: 0) / 2048).toString())
+        .replace("{{SMB}}", ((wim?.length ?: 0) shr 20).toString())
         .replace("{{DISK}}", bcdDisk).replace("{{EGUID}}", bcdEsp).replace("{{WGUID}}", bcdWindows)
     val progress = Regex("^([^:]+): .*\\((\\d{1,3})%\\)")
     var stage = ""
