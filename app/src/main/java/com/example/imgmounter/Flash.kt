@@ -13,6 +13,9 @@ import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.util.Base64
+import java.io.DataInputStream
+import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
+import org.tukaani.xz.XZInputStream
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -354,6 +357,29 @@ fun parseUdif(raf: RandomAccessFile): Udif {
     return Udif(chunks, chunks.maxOf { it.sector + it.sectors })
 }
 
+/** Apple Data Compression, used by old disk images (UDCO). */
+private fun adcDecode(src: ByteArray, out: ByteArray) {
+    var i = 0
+    var at = 0
+    fun next() = if (i < src.size) src[i++].toInt() and 0xff else throw IOException("Corrupt ADC block in the DMG")
+    while (at < out.size) {
+        val b = next()
+        if (b and 0x80 != 0) {
+            val n = (b and 0x7f) + 1
+            if (i + n > src.size || at + n > out.size) throw IOException("Corrupt ADC block in the DMG")
+            System.arraycopy(src, i, out, at, n); i += n; at += n
+        } else {
+            val n: Int
+            val back: Int
+            if (b and 0x40 != 0) { n = (b and 0x3f) + 4; back = (next() shl 8) or next() }
+            else { n = ((b and 0x3c) shr 2) + 3; back = ((b and 3) shl 8) or next() }
+            var from = at - back - 1
+            if (from < 0 || at + n > out.size) throw IOException("Corrupt ADC block in the DMG")
+            repeat(n) { out[at++] = out[from++] }
+        }
+    }
+}
+
 fun udifConvert(raf: RandomAccessFile, u: Udif, sink: Sink, cancel: () -> Boolean, progress: (Long) -> Unit) {
     var pos = 0L
     val inf = Inflater()
@@ -370,23 +396,28 @@ fun udifConvert(raf: RandomAccessFile, u: Udif, sink: Sink, cancel: () -> Boolea
                     var left = bytes
                     while (left > 0) { val n = minOf(left, tmp.size.toLong()).toInt(); raf.readFully(tmp, 0, n); sink.write(tmp, 0, n); left -= n }
                 }
-                0x80000005L -> {
+                0x80000004L, 0x80000005L, 0x80000006L, 0x80000008L -> {
                     if (bytes > (64L shl 20) || c.len > (64L shl 20)) throw IOException("DMG block too large")
                     val comp = ByteArray(c.len.toInt())
                     raf.seek(c.off); raf.readFully(comp)
-                    inf.reset(); inf.setInput(comp)
                     val out = ByteArray(bytes.toInt())
-                    var got = 0
-                    while (got < out.size) {
-                        val n = inf.inflate(out, got, out.size - got)
-                        if (n == 0 && (inf.finished() || inf.needsInput())) break
-                        got += n
+                    when (c.type) {
+                        0x80000004L -> adcDecode(comp, out)
+                        0x80000005L -> {
+                            inf.reset(); inf.setInput(comp)
+                            var got = 0
+                            while (got < out.size) {
+                                val n = inf.inflate(out, got, out.size - got)
+                                if (n == 0 && (inf.finished() || inf.needsInput())) break
+                                got += n
+                            }
+                            if (got < out.size) throw IOException("Corrupt compressed block in the DMG")
+                        }
+                        0x80000006L -> DataInputStream(BZip2CompressorInputStream(comp.inputStream())).use { it.readFully(out) }
+                        else -> DataInputStream(XZInputStream(comp.inputStream())).use { it.readFully(out) }
                     }
-                    if (got < out.size) throw IOException("Corrupt compressed block in the DMG")
                     sink.write(out, 0, out.size)
                 }
-                0x80000004L -> throw IOException("This DMG uses ADC compression, which isn't supported yet")
-                0x80000006L -> throw IOException("This DMG uses bzip2 compression (UDBZ), which isn't supported yet")
                 0x80000007L -> throw IOException("This DMG uses LZFSE compression (ULFO), which isn't supported yet")
                 else -> throw IOException("Unknown DMG block type 0x" + c.type.toString(16))
             }

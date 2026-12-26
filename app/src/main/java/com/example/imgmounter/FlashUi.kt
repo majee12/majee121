@@ -28,16 +28,17 @@ fun FlashScreen() {
     val ctx = LocalContext.current
     val scope = Background.scope
     val cs = MaterialTheme.colorScheme
-    var win by remember { mutableStateOf(false) }
+    var win by remember { mutableStateOf(true) }
     var gpt by remember { mutableStateOf(true) }
     var fs by remember { mutableStateOf("fat32") }
     var wtg by remember { mutableStateOf(false) }
     var ventoy by remember { mutableStateOf(false) }
+    var efi by remember { mutableStateOf(false) }
+    var dmg by remember { mutableStateOf(false) }
     var wtgIndex by remember { mutableStateOf("1") }
     var wtgGb by remember { mutableStateOf("32") }
     var cluster by remember { mutableIntStateOf(0) }
     var vlabel by remember { mutableStateOf("BOOTABLE") }
-    var source by remember { mutableStateOf("") }
     var winIso by remember { mutableStateOf("") }
     var winDir by remember { mutableStateOf("") }
     var toUsb by remember { mutableStateOf(true) }
@@ -54,8 +55,7 @@ fun FlashScreen() {
     var job by FlashState.job
     var wimList by remember { mutableStateOf<List<WimImageInfo>>(emptyList()) }
     val winSource = if (winIso.isNotBlank()) winIso else winDir
-    val activeSource = if (win) winSource else source
-    val isDmg = source.lowercase().endsWith(".dmg")
+    val activeSource = winSource
 
     LaunchedEffect(winDir) {
         wimList = withContext(Dispatchers.IO) {
@@ -89,16 +89,12 @@ fun FlashScreen() {
                                 val need = dir.length()
                                 if (st.usableSpace < need + (256L shl 20)) throw IOException("Not enough free space to unpack the ISO (" + human(need) + " needed)")
                                 phase = "Unpacking ISO"
-                                extractIso(ctx.applicationInfo.nativeLibraryDir + "/lib7zz.so", dir, st, cancel) { f -> Live.bytes((f * File(source).length()).toLong()); frac = f }
+                                extractIso(ctx.applicationInfo.nativeLibraryDir + "/lib7zz.so", dir, st, cancel) { f -> Live.bytes((f * need).toLong()); frac = f }
                                 dir = st
                             }
                             phase = if (wtg) "Writing Windows To Go drive" else "Writing Windows installer"; frac = 0f
                             if (wtg) buildWtgMedia(dir, sink, vlabel, wtgIndex.toIntOrNull() ?: 1, (wtgGb.toLongOrNull() ?: 32L) shl 30, cancel) { d, t -> Live.bytes(d); frac = if (t > 0) d.toFloat() / t else -1f }
                             else buildWindowsMedia(dir, sink, extraBytes, BootOptions(gpt, vlabel, cluster, fs), if (fs != "fat32") loadEspTree(ctx.assets) else null, cancel) { d, t -> Live.bytes(d); frac = if (t > 0) d.toFloat() / t else -1f }
-                        } else {
-                            phase = "Writing image"
-                            Live.add(source.substringAfterLast('/'))
-                            flashBlocking(source, sink, cancel) { d, t -> Live.bytes(d); frac = if (t > 0) d.toFloat() / t else -1f }
                         }
                     } catch (e: Exception) {
                         if (usbDrive == null) { sink.close(); File(outPath).delete() }
@@ -114,18 +110,19 @@ fun FlashScreen() {
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PopChip(!ventoy && !win, { ventoy = false; win = false; wtg = false }, { Text("Disk image") })
-            PopChip(!ventoy && win && !wtg, { ventoy = false; win = true; wtg = false }, { Text("Bootable ISO (UEFI)") })
-            PopChip(!ventoy && win && wtg, { ventoy = false; win = true; wtg = true }, { Text("Windows To Go") })
-            PopChip(ventoy, { ventoy = true }, { Text("Ventoy") })
+            PopChip(!efi && !dmg && !ventoy && win && !wtg, { dmg = false; efi = false; ventoy = false; win = true; wtg = false }, { Text("Bootable ISO (UEFI)") })
+            PopChip(!efi && !dmg && !ventoy && win && wtg, { dmg = false; efi = false; ventoy = false; win = true; wtg = true }, { Text("Windows To Go") })
+            PopChip(!efi && !dmg && ventoy, { dmg = false; efi = false; ventoy = true }, { Text("Ventoy") })
+            PopChip(efi, { dmg = false; efi = true }, { Text("EFI / OpenCore") })
+            PopChip(dmg, { dmg = true; efi = false; ventoy = false }, { Text("DMG → IMG") })
         }
         // Windows To Go applies Windows directly into a disk image; the other two modes use the controls below.
-        if (ventoy) VentoyCard() else if (win && wtg) DirectInstallCard() else {
+        if (dmg) DmgCard() else if (efi) EfiCard() else if (ventoy) VentoyCard() else if (win && wtg) DirectInstallCard() else {
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Badge(Ic.Disc, Hue.Orange); Spacer(Modifier.width(14.dp))
-                    Text(if (win) "ISO or setup files" else "Image to write", style = MaterialTheme.typography.titleMedium)
+                    Text("ISO or setup files", style = MaterialTheme.typography.titleMedium)
                 }
                 if (win) {
                     PathField(winIso, "ISO file", true) { winIso = it; winDir = "" }
@@ -144,13 +141,6 @@ fun FlashScreen() {
                     if (wtg) OutlinedTextField(wtgIndex, { wtgIndex = it.filter { c -> c.isDigit() }.take(3) }, label = { Text("Edition number to install") }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
                         supportingText = { Text("Pick the extracted folder instead of the ISO to see the edition numbers here.") })
-                } else {
-                    PathField(source, "ISO / IMG / DMG", true) { source = it }
-                    Text(
-                        if (isDmg) "Apple disk image: converted to a raw disk and written. Zlib, raw and zero blocks are supported. Boots Intel Macs only, and only if the DMG itself is bootable (for example BaseSystem.dmg)."
-                        else "Raw images (.iso, .img, .bin) are copied as they are. .gz and .zip are unpacked on the fly. Hybrid ISOs boot on PCs. Official Windows ISOs aren't hybrid: use the Windows installer mode.",
-                        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
-                    )
                 }
             }
         }
@@ -166,7 +156,7 @@ fun FlashScreen() {
                 }
                 Text("Target system", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 Text("UEFI (non-CSM)", style = MaterialTheme.typography.bodyLarge)
-                Text("Legacy BIOS boot needs boot code that isn't included. For hybrid Linux ISOs that must boot on BIOS PCs, use Disk image mode.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Text("Legacy BIOS boot needs boot code that isn't included. Hybrid Linux ISOs that must boot on BIOS PCs can be used with Ventoy instead.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 Text("File system", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PopChip(fs == "fat32", { fs = "fat32" }, { Text("FAT32") })
