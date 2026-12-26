@@ -30,6 +30,17 @@ suspend fun directInstall(cacheDir: File, source: String, index: Int, image: Str
     val dir = Drivers.nativeDir
     listOf("libwimlib.so", "libmkbcd.so", "libmkntfs.so").firstOrNull { !File(dir, it).exists() }
         ?.let { return "This build doesn't include $it. Check the driver build log." }
+    // Find install.wim or install.esd inside an ISO first, so a bad ISO fails before a large disk is created.
+    var wim: Udf.Range? = null
+    if (source.endsWith(".iso", ignoreCase = true)) {
+        try {
+            wim = withContext(Dispatchers.IO) {
+                Udf.find(File(source), "sources/install.wim") ?: Udf.find(File(source), "sources/install.esd")
+            } ?: return "No install.wim or install.esd found in the ISO"
+        } catch (e: java.io.IOException) {
+            return "Could not read the ISO: ${e.message}"
+        }
+    }
     val bytes = gigabytes.toLong() shl 30
     Operation.begin("Installing…", "Create disk", "Apply Windows and boot files")
     val (made, why) = createImage(image, bytes, "raw", "Windows") { Operation.at(0, "Creating the virtual disk", it) }
@@ -45,14 +56,14 @@ suspend fun directInstall(cacheDir: File, source: String, index: Int, image: Str
     // '@' stands for the shell's '$'.
     val script = """
         fail() { echo "@1"; exit 1; }
-        IMG={{IMG}}; SRC={{SRC}}; T=/mnt/imgmount/.direct; E=""; W=""
+        IMG={{IMG}}; SRC={{SRC}}; T=/mnt/imgmount/.direct; E=""; W=""; S=""
         cleanup() {
-          umount @T/win 2>/dev/null; umount @T/esp 2>/dev/null; umount @T/iso 2>/dev/null
-          [ -n "@E" ] && losetup -d @E; [ -n "@W" ] && losetup -d @W
-          rmdir @T/win @T/esp @T/iso @T 2>/dev/null
+          umount @T/win 2>/dev/null; umount @T/esp 2>/dev/null
+          [ -n "@E" ] && losetup -d @E; [ -n "@W" ] && losetup -d @W; [ -n "@S" ] && losetup -d @S
+          rmdir @T/win @T/esp @T 2>/dev/null
         }
         trap cleanup EXIT
-        mkdir -p @T/win @T/esp @T/iso
+        mkdir -p @T/win @T/esp
         dd if={{HEAD}} of="@IMG" conv=notrunc 2>/dev/null || fail 'Could not write the partition table'
         dd if={{TAIL}} of="@IMG" bs=512 seek={{TAILSEEK}} conv=notrunc 2>/dev/null || fail 'Could not write the backup table'
         attach() {
@@ -65,11 +76,13 @@ suspend fun directInstall(cacheDir: File, source: String, index: Int, image: Str
         attach {{WOFF}} {{WLEN}} || fail 'No usable loop device for the Windows partition'; W=@D
         newfs_msdos -F 32 -c 2 -L EFI @E >/dev/null || fail 'Could not format the EFI partition'
         {{BIN}}/libmkntfs.so -Q -F -L Windows -p {{WLBA}} -H 255 -S 63 @W >/dev/null || fail 'mkntfs failed'
-        case "@SRC" in *.iso|*.ISO)
-          mount -t udf -o ro,loop "@SRC" @T/iso || fail 'Could not open the ISO'
-          SRC=@T/iso/sources/install.wim; [ -f @SRC ] || SRC=@T/iso/sources/install.esd ;;
-        esac
-        [ -f "@SRC" ] || fail 'No install.wim or install.esd found'
+        if [ -n "{{SLEN}}" ]; then
+          S=@(losetup -f)
+          losetup -r -o {{SOFF}} -S {{SLEN}} @S "@SRC" 2>/dev/null || losetup -r -o {{SOFF}} --sizelimit {{SLEN}} @S "@SRC" || fail 'Could not open the image inside the ISO'
+          [ "@(blockdev --getsize64 @S)" = "{{SLEN}}" ] || fail 'The loop device cut off the Windows image'
+          SRC=@S
+        fi
+        [ -e "@SRC" ] || fail 'No install.wim or install.esd found'
         OUT=@({{BIN}}/libwimlib.so apply "@SRC" {{INDEX}} @W 2>&1) || fail "Applying failed: @(echo "@OUT" | tail -n 2)"
         mount -t ntfs3 @W @T/win 2>/dev/null || {{BIN}}/libntfs3g.so @W @T/win || fail 'Could not mount the new Windows partition'
         mount -t vfat @E @T/esp || fail 'Could not mount the EFI partition'
@@ -88,6 +101,7 @@ suspend fun directInstall(cacheDir: File, source: String, index: Int, image: Str
         .replace("{{WOFF}}", (layout.ntfsLba * 512).toString()).replace("{{WLEN}}", (layout.ntfsSectors * 512).toString())
         .replace("{{WLBA}}", layout.ntfsLba.toString()).replace("{{INDEX}}", index.toString())
         .replace("{{BIN}}", q(dir))
+        .replace("{{SOFF}}", (wim?.offset ?: 0).toString()).replace("{{SLEN}}", wim?.length?.toString() ?: "")
         // Disk GUID is in the header at sector 1; partition GUIDs are 16 bytes into each 128-byte entry.
         .replace("{{DISK}}", gptGuid(head, 512 + 56))
         .replace("{{EGUID}}", gptGuid(head, 1024 + 16)).replace("{{WGUID}}", gptGuid(head, 1024 + 128 + 16))
