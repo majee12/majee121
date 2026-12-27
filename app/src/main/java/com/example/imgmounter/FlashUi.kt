@@ -34,6 +34,7 @@ fun FlashScreen() {
     var ventoy by remember { mutableStateOf(false) }
     var efi by remember { mutableStateOf(false) }
     var dmg by remember { mutableStateOf(false) }
+    var repair by remember { mutableStateOf(false) }
     var wtgIndex by remember { mutableStateOf("1") }
     var wtgGb by remember { mutableStateOf("32") }
     var cluster by remember { mutableIntStateOf(0) }
@@ -106,15 +107,16 @@ fun FlashScreen() {
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PopChip(!efi && !dmg && !ventoy && !wtg, { dmg = false; efi = false; ventoy = false; wtg = false }, { Text("Bootable ISO (UEFI)") })
-            PopChip(!efi && !dmg && !ventoy && wtg, { dmg = false; efi = false; ventoy = false; wtg = true }, { Text("Windows To Go") })
-            PopChip(!efi && !dmg && ventoy, { dmg = false; efi = false; ventoy = true }, { Text("Ventoy") })
-            PopChip(efi, { dmg = false; efi = true }, { Text("EFI / OpenCore") })
-            PopChip(dmg, { dmg = true; efi = false; ventoy = false }, { Text("DMG → IMG") })
+            PopChip(!repair && !efi && !dmg && !ventoy && !wtg, { repair = false; dmg = false; efi = false; ventoy = false; wtg = false }, { Text("Bootable ISO (UEFI)") })
+            PopChip(!repair && !efi && !dmg && !ventoy && wtg, { repair = false; dmg = false; efi = false; ventoy = false; wtg = true }, { Text("Windows To Go") })
+            PopChip(!repair && !efi && !dmg && ventoy, { repair = false; dmg = false; efi = false; ventoy = true }, { Text("Ventoy") })
+            PopChip(!repair && efi, { repair = false; dmg = false; efi = true }, { Text("EFI / OpenCore") })
+            PopChip(!repair && dmg, { repair = false; dmg = true; efi = false; ventoy = false }, { Text("DMG → IMG") })
+            PopChip(repair, { repair = true }, { Text("Check & repair") })
         }
         // Bootable ISO uses the controls below; every other mode has its own card.
         DownloadsCard()
-        if (dmg) DmgCard() else if (efi) EfiCard() else if (ventoy) VentoyCard() else if (wtg) DirectInstallCard() else {
+        if (repair) CheckDiskCard() else if (dmg) DmgCard() else if (efi) EfiCard() else if (ventoy) VentoyCard() else if (wtg) DirectInstallCard() else {
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

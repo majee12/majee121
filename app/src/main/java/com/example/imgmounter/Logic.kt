@@ -307,6 +307,7 @@ suspend fun extract7z(bin: String, file: String, name: String, root: String = "/
               "@X" x -y -bb1 -bsp1 -o"@OUT/@{n%.*}" "@f" 2>&1
             done
             rm -rf "@P" ;;
+          XAR) "@X" x -txar -y -bb1 -bsp1 -o"@OUT" "@IMG" 2>&1 ;;
           *) "@X" x -y -bb1 -bsp1 -o"@OUT" "@IMG" 2>&1 ;;
         esac
         N=@(find "@OUT" -type f | wc -l)
