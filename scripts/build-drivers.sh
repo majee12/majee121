@@ -295,6 +295,37 @@ build_mkntfs() {
   check_flags "$WORK/ntfs-3g-mk/ntfsprogs/mkntfs" "label" && install_lib "$WORK/ntfs-3g-mk/ntfsprogs/mkntfs" libmkntfs.so
 }
 
+# --- aria2c: the app's downloader (pause/resume, several connections). HTTPS comes from a static OpenSSL.
+# Linked against the phone's own libc, not fully static, so that name lookups work on Android.
+build_openssl() {
+  [ -f "$PREFIX/lib/libssl.a" ] && return 0
+  local v=3.5.10 d="$WORK/openssl" target
+  case "$ABI" in arm64-v8a) target=android-arm64 ;; x86_64) target=android-x86_64 ;; esac
+  rm -rf "$d"; mkdir -p "$d"
+  local url="https://github.com/openssl/openssl/releases/download/openssl-$v/openssl-$v.tar.gz"
+  ( cd "$d" && curl -fsSL --retry 3 -o "openssl-$v.tar.gz" "$url" && curl -fsSL --retry 3 -o sum "$url.sha256" \
+    && echo "$(awk '{print $1}' sum)  openssl-$v.tar.gz" | sha256sum -c - && tar -xzf "openssl-$v.tar.gz" --strip-components=1 \
+    && env -u CC -u CXX -u AR -u RANLIB -u CFLAGS -u LDFLAGS ANDROID_NDK_ROOT="$NDK" PATH="$BIN:$PATH" \
+         ./Configure "$target" -D__ANDROID_API__=$API no-shared no-tests no-docs --prefix="$PREFIX" --libdir=lib \
+    && env -u CC -u CXX -u AR -u RANLIB -u CFLAGS -u LDFLAGS PATH="$BIN:$PATH" make -j"$JOBS" build_libs \
+    && env -u CC -u CXX -u AR -u RANLIB -u CFLAGS -u LDFLAGS PATH="$BIN:$PATH" make install_dev )
+}
+build_aria2() {
+  local v=1.37.0 d="$WORK/aria2"
+  build_openssl >"$WORK/openssl.log" 2>&1 || return 1
+  rm -rf "$d"; mkdir -p "$d"
+  ( cd "$d" && curl -fsSL --retry 3 "https://github.com/aria2/aria2/releases/download/release-$v/aria2-$v.tar.xz" | tar -xJ --strip-components=1 \
+    && PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" PKG_CONFIG_PATH= ./configure --host="$TRIPLE" --build=x86_64-pc-linux-gnu \
+         --disable-nls --disable-bittorrent --disable-metalink --disable-websocket \
+         --with-openssl --without-gnutls --without-libnettle --without-libgmp --without-libgcrypt --without-libssh2 \
+         --without-libcares --without-libxml2 --without-libexpat --without-sqlite3 --with-libz \
+         ZLIB_CFLAGS=" " ZLIB_LIBS="-lz" LDFLAGS="-static-libstdc++ -L$PREFIX/lib" LIBS="-ldl" \
+    && make -j"$JOBS" ) >"$WORK/aria2.log" 2>&1 || return 1
+  check_flags "$d/src/aria2c" "usage" && install_lib "$d/src/aria2c" libaria2c.so
+}
+# Built before libfuse: the FUSE drivers failing must not take the downloader with them.
+build_aria2 || echo "::warning::aria2 failed to build (see $WORK/openssl.log and aria2.log); downloads use the built-in fallback"
+
 if ! build_fuse3; then
   echo "::warning::libfuse3 failed to build; FUSE drivers skipped. Last lines of $WORK/fuse3.log:"
   tail -n 60 "$WORK/fuse3.log" 2>/dev/null || true
