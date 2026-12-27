@@ -151,6 +151,14 @@ suspend fun directInstall(cacheDir: File, chosen: String, index: Int, image: Str
         cp @T/win/Windows/Boot/EFI/bootmgfw.efi @B/ && cp -r @T/win/Windows/Boot/Fonts @B/ || fail 'Could not copy boot files'
         {{BIN}}/libmkbcd.so @B/BCD {{DISK}} {{EGUID}} {{WGUID}} || fail 'Could not create the BCD'
     """.trimIndent()
+    // Portable-mode settings for a disk that boots over USB. "Legacy only" drives go inside a Mac, so they're left alone.
+    val portableFile = File(cacheDir, "portable.xml").apply { writeText(portableXml()) }
+    val portable = if (legacyOnly) "" else """
+        mkdir -p @T/win/Windows/Panther
+        if [ -e @T/win/Windows/Panther/unattend.xml ]; then echo NOPORTABLE
+        else cp {{PORTABLE}} @T/win/Windows/Panther/unattend.xml || fail 'Could not write the portable-mode settings'
+        fi
+    """.trimIndent()
     val writeTables = """
         dd if={{HEAD}} of="@IMG" conv=notrunc 2>/dev/null || fail 'Could not write the partition table'
         dd if={{TAIL}} of="@IMG" bs=512 seek={{TAILSEEK}} conv=notrunc 2>/dev/null || fail 'Could not write the backup table'
@@ -257,12 +265,13 @@ suspend fun directInstall(cacheDir: File, chosen: String, index: Int, image: Str
         mount -t vfat @E @T/esp || fail 'Could not mount the EFI partition'
 {{EFIFILES}}
 {{BIOSFILES}}
+{{PORTABLEMODE}}
 {{FINISH}}
         echo DONE
     """.trimIndent().replace("{{PREPARE}}", prepare).replace("{{PARTITION}}", partitionFirst).replace("{{STILLFREE}}", stillFree).replace("{{FINISH}}", finish)
-        .replace("{{EFIFILES}}", efiFiles).replace("{{BOOTSECTOR}}", bootSector).replace("{{BIOSFILES}}", biosFiles)
+        .replace("{{EFIFILES}}", efiFiles).replace("{{BOOTSECTOR}}", bootSector).replace("{{BIOSFILES}}", biosFiles).replace("{{PORTABLEMODE}}", portable)
         .replace("{{NOBIOS}}", if (legacyOnly) "fail 'This Windows image has no Legacy BIOS boot files. Use a 64-bit x86 Windows ISO'" else "echo NOBIOS").replace("@", "$")
-        .replace("{{JUMP}}", q(jumpFile.path)).replace("{{HIDDEN}}", q(hiddenFile.path)).replace("{{CODE}}", q(codeFile.path))
+        .replace("{{JUMP}}", q(jumpFile.path)).replace("{{HIDDEN}}", q(hiddenFile.path)).replace("{{CODE}}", q(codeFile.path)).replace("{{PORTABLE}}", q(portableFile.path))
         .replace("{{NAME}}", usb?.name ?: "").replace("{{SECTORS}}", usb?.sectors?.toString() ?: "")
         .replace("{{IMG}}", q(real)).replace("{{SRC}}", q(realPath(source)))
         .replace("{{HEAD}}", q(headFile.path)).replace("{{TAIL}}", q(tailFile.path))
@@ -291,11 +300,12 @@ suspend fun directInstall(cacheDir: File, chosen: String, index: Int, image: Str
         }
         m != null
     }
-    withContext(Dispatchers.IO) { headFile.delete(); tailFile.delete(); jumpFile.delete(); hiddenFile.delete(); codeFile.delete() }
+    withContext(Dispatchers.IO) { headFile.delete(); tailFile.delete(); jumpFile.delete(); hiddenFile.delete(); codeFile.delete(); portableFile.delete() }
     val modes = if (mbr && legacyOnly) "Legacy BIOS only" else if (mbr && "NOBIOS" !in out) "UEFI or Legacy BIOS" else "UEFI only"
+    val note = if ("NOPORTABLE" in out) " This image has its own unattend.xml, so portable mode wasn't set." else ""
     return if (code == 0) {
-        if (usb != null) "Windows applied. Unplug the drive, connect it to the PC and boot from it ($modes)."
-        else "Windows applied. Share the image from the USB tab, writable, and boot the PC from it ($modes)."
+        if (usb != null) "Windows applied. Unplug the drive, connect it to the PC and boot from it ($modes).$note"
+        else "Windows applied. Share the image from the USB tab, writable, and boot the PC from it ($modes).$note"
     }
     else out.lines().takeLast(3).joinToString(" ").ifEmpty { "Direct install failed" }
 }

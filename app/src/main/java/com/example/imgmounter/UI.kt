@@ -222,7 +222,7 @@ fun App(resumeTick: Int = 0) {
             if (!storageOk && !askStorage) StorageBanner { grantStorage() }
             Box(Modifier.weight(1f)) {
                 when (tab) {
-                    0 -> Browse(path, clip, { clip = it }, { go(it) }, { pick = it }, { b -> job { b() } })
+                    0 -> Browse(path, clip, { clip = it }, { go(it) }, { if (isPkg(it)) extractFor = it else pick = it }, { b -> job { b() } })
                     1 -> MountedList(mounts, onOpen = { go(disp(it)); tab = 0 }) { m -> job { p -> p.begin("Unmounting…", "Unmount"); unmountImage(m) } }
                     2 -> CreateScreen { file, bytes, fs, label, mnt, mode, src ->
                         job { p ->
@@ -328,8 +328,9 @@ fun App(resumeTick: Int = 0) {
             val nm = f.substringAfterLast('/')
             job { p ->
                 p.begin("Extracting…", "Extract files")
-                val r = extract7z(ctx.applicationInfo.nativeLibraryDir + "/lib7zz.so", f, nm, dest)
-                if (r.first) { go(extractDir(nm, dest)); tab = 0 }
+                val bin = ctx.applicationInfo.nativeLibraryDir + "/lib7zz.so"
+                val r = if (isPkg(f)) extractPkg(bin, f, nm, dest) else extract7z(bin, f, nm, dest)
+                if (r.first) { go(extractDir(if (isPkg(f)) pkgFolder(nm) else nm, dest)); tab = 0 }
                 r.second
             }
         }
@@ -572,8 +573,11 @@ fun Browse(
                 if (kind == FileKind.Video || kind == FileKind.Audio) SheetAction(Ic.Play, "Play") { menu = null; playingFile = fp }
                 if (kind == FileKind.Photo) SheetAction(Ic.Photo, "View") { menu = null; viewing = fp }
                 SheetAction(Ic.Edit, "Edit as text") { menu = null; editing = fp }
-                SheetAction(Ic.Disc, "Mount options") { menu = null; onPick(fp) }
-                SheetAction(Ic.File, "Image properties and partitions") { menu = null; props = fp }
+                if (kind == FileKind.Package) SheetAction(Ic.Archive, "Open package") { menu = null; onPick(fp) }
+                else {
+                    SheetAction(Ic.Disc, "Mount options") { menu = null; onPick(fp) }
+                    SheetAction(Ic.File, "Image properties and partitions") { menu = null; props = fp }
+                }
             }
             SheetAction(Ic.Copy, "Copy") { menu = null; onClip(Clip(listOf(fp), false)) }
             SheetAction(Ic.Move, "Move") { menu = null; onClip(Clip(listOf(fp), true)) }

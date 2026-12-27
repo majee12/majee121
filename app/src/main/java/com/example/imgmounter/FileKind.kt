@@ -11,6 +11,7 @@ enum class FileKind(val label: String, private val ext: String) {
     Audio("Audio", "mp3 m4a aac flac wav ogg opus amr mid"),
     Archive("Archive", "zip 7z rar tar gz tgz bz2 xz zst jar wim esd cab"),
     App("Android app", "apk apks xapk apkm"),
+    Package("macOS package", "pkg"),
     Document("Document", "pdf doc docx xls xlsx ppt pptx odt ods odp epub rtf"),
     Text("Text", "txt md log json xml yaml yml ini cfg conf prop sh bat reg csv kt kts java c h cpp py js html css plist"),
     Other("File", "");
@@ -22,7 +23,7 @@ enum class FileKind(val label: String, private val ext: String) {
         Photo -> Ic.Photo
         Video -> Ic.Video
         Audio -> Ic.Audio
-        Archive -> Ic.Archive
+        Archive, Package -> Ic.Archive
         App -> Ic.Apps
         else -> Ic.File
     }
@@ -30,7 +31,7 @@ enum class FileKind(val label: String, private val ext: String) {
     val color: Color get() = when (this) {
         DiskImage -> Hue.Green
         Photo, Video, Audio -> Hue.Orange
-        Archive, App, Document -> Hue.Blue
+        Archive, App, Package, Document -> Hue.Blue
         else -> Hue.Slate
     }
 
