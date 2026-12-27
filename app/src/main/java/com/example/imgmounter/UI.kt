@@ -807,11 +807,9 @@ fun HfsBrowser(vol: HfsVolume, onDismiss: () -> Unit, onCopy: (List<HEntry>) -> 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PathPicker(start: String, pickFile: Boolean, title: String? = null, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+fun PathPicker(start: String, pickFile: Boolean, title: String? = null, onDismiss: () -> Unit, types: Set<String> = emptySet(), onPick: (String) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
-    // A fixed height keeps the sheet from measuring the list at an unbounded height; that is what made scrolling jump.
-    val sheetHeight = LocalConfiguration.current.screenHeightDp.dp * 0.8f
     var cur by remember { mutableStateOf(start) }
     var items by remember { mutableStateOf(listOf<String>()) }
     var err by remember { mutableStateOf<String?>(null) }
@@ -821,26 +819,33 @@ fun PathPicker(start: String, pickFile: Boolean, title: String? = null, onDismis
     var note by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(cur, tick, Prefs.showHidden) {
         val (l, e) = listDir(cur)
-        items = l.filter { (it.endsWith("/") || pickFile) && (Prefs.showHidden || !it.startsWith(".")) }
+        items = l.filter { (it.endsWith("/") || pickFile && (types.isEmpty() || it.substringAfterLast('.').lowercase() in types)) && (Prefs.showHidden || !it.startsWith(".")) }
             .sortedByDescending { it.endsWith("/") }
         err = e
     }
-    val imgExt = setOf("img", "iso", "raw", "dmg", "sqsh", "squashfs")
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = cs.surfaceContainerHigh) {
-        Column(Modifier.fillMaxWidth().height(sheetHeight)) {
+    val imgExt = setOf("img", "iso", "raw", "dmg", "pkg", "sqsh", "squashfs")
+    fun up() { cur = cur.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }; note = null }
+    // A full screen window, so scrolling can't drag it shut. Back goes up a folder and closes only at the top.
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = { if (cur == "/sdcard" || cur == "/") onDismiss() else up() },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
+    ) {
+      Surface(Modifier.fillMaxSize(), color = cs.surfaceContainerHigh) {
+        Column(Modifier.fillMaxSize().padding(top = 12.dp)) {
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 TitleTile(if (pickFile) Ic.Disc else Ic.Folder)
                 Spacer(Modifier.width(14.dp))
-                Text(title ?: if (pickFile) "Choose an image" else "Choose a folder", Modifier.weight(1f),
+                Text(title ?: if (pickFile) "Choose a file" else "Choose a folder", Modifier.weight(1f),
                     style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 if (!pickFile) FilledTonalIconButton({ newName = ""; mkOpen = true }, Modifier.pop()) { Icon(Ic.NewFolder, "New folder") }
+                TextButton(onDismiss) { Text("Cancel") }
             }
             // Where you are: one pill per folder in the path. Tap any of them to go back to it.
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FilledTonalIconButton({ cur = cur.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }; note = null }, Modifier.pop()) { Icon(Ic.Up, "Up") }
+                FilledTonalIconButton({ up() }, Modifier.pop()) { Icon(Ic.Up, "Up") }
                 PopChip(cur == "/sdcard", { cur = "/sdcard"; note = null }, { Text("Internal") })
                 val inside = cur == "/sdcard" || cur.startsWith("/sdcard/")
                 val root = if (inside) "/sdcard" else ""
@@ -852,7 +857,8 @@ fun PathPicker(start: String, pickFile: Boolean, title: String? = null, onDismis
                 }
             }
             note?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant) }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            val list = remember(cur) { androidx.compose.foundation.lazy.LazyListState() }
+            LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), state = list, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 err?.let { item { Text(it, Modifier.padding(16.dp), color = cs.error) } }
                 if (err == null && items.isEmpty()) item { Text(if (pickFile) "Nothing here" else "No subfolders. Use the new folder button to create one.", Modifier.padding(16.dp), color = cs.onSurfaceVariant) }
                 itemsIndexed(items, key = { _, n -> n }) { i, n ->
@@ -875,6 +881,7 @@ fun PathPicker(start: String, pickFile: Boolean, title: String? = null, onDismis
             }
             if (!pickFile) Button({ onPick(cur) }, Modifier.fillMaxWidth().padding(16.dp).height(52.dp)) { Text("Use this folder") }
         }
+      }
     }
     if (mkOpen) CleanDialog(Ic.NewFolder, cs.primary, "New folder", { mkOpen = false }, "Create", cs.primary, {
         mkOpen = false
@@ -885,7 +892,7 @@ fun PathPicker(start: String, pickFile: Boolean, title: String? = null, onDismis
 
 /** Read-only field; tapping it opens the folder/image picker. */
 @Composable
-fun PathField(value: String, label: String, pickFile: Boolean, onChange: (String) -> Unit) {
+fun PathField(value: String, label: String, pickFile: Boolean, types: Set<String> = emptySet(), onChange: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
     Surface(onClick = { open = true }, shape = RoundedCornerShape(24.dp), color = cs.surfaceContainerHighest, modifier = Modifier.fillMaxWidth().pop()) {
@@ -900,7 +907,7 @@ fun PathField(value: String, label: String, pickFile: Boolean, onChange: (String
     }
     if (open) PathPicker(
         if (pickFile) value.substringBeforeLast('/', "/sdcard").ifBlank { "/sdcard" } else value.ifBlank { "/sdcard" },
-        pickFile, onDismiss = { open = false }) { onChange(it); open = false }
+        pickFile, onDismiss = { open = false }, types = types) { onChange(it); open = false }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1036,7 +1043,7 @@ fun UsbScreen(
         }
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                PathField(file, "Image", true, onFile)
+                PathField(file, "Image", true, onChange = onFile)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Allow computer to write")

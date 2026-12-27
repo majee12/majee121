@@ -237,6 +237,12 @@ fun MacWriterCard(newer: Boolean) {
     var confirm by remember { mutableStateOf(false) }
     val image = File(downloads(), if (newer) "macOS-installer.img" else "HighSierra-installer.img").path
     LaunchedEffect(refresh) { drive = null; drives = usbBlocks() }
+    // Installers already on the phone, wherever they were saved (packages over 1 GB, up to 4 folders deep).
+    var onPhone by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(newer, refresh) {
+        if (newer) onPhone = Root.run(ns("find /sdcard/ -maxdepth 4 -iname '*.pkg' -size +1048576k 2>/dev/null"))
+            .second.lines().filter { it.startsWith("/") }.map { it.replace("//", "/") }
+    }
 
     fun start() {
         val picked = chosen.takeIf { it.isNotBlank() }?.let { File(it) }
@@ -258,7 +264,10 @@ fun MacWriterCard(newer: Boolean) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Offline installer (experimental)", style = MaterialTheme.typography.titleMedium)
-            PathField(chosen, if (newer) "InstallAssistant.pkg or .dmg" else "Own .dmg (blank uses the downloads)", true) { chosen = it; result = "" }
+            PathField(chosen, if (newer) "InstallAssistant.pkg or .dmg" else "Own .dmg (blank uses the downloads)", true, setOf("pkg", "dmg")) { chosen = it; result = "" }
+            if (chosen.isBlank()) onPhone.forEach { p ->
+                OutlinedButton({ chosen = p; result = "" }, Modifier.fillMaxWidth(), enabled = !running) { Text("Use ${p.substringAfterLast('/')}") }
+            }
             if (chosen.isNotBlank() && !running) TextButton({ chosen = "" }) { Text("Clear file") }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PopChip(toUsb, { toUsb = true }, { Text("USB drive") })
