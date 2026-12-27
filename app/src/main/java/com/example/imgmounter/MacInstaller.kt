@@ -94,6 +94,7 @@ fun MacInstallerCard() {
             }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Show installers") }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (status.isNotEmpty()) Text(status)
+            DownloadsCard() // progress, Pause and Resume, next to the list that started it
             list.forEach { r ->
                 OutlinedButton({ status = download(r) }, Modifier.fillMaxWidth()) {
                     Text("macOS ${r.version} (${r.build})\n${r.date}  ${human(r.size)}")

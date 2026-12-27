@@ -38,6 +38,7 @@ class DlTask(val url: String, val dest: File, val title: String, val size: Long,
 object Downloads {
     val tasks = mutableStateListOf<DlTask>()
     private lateinit var ctx: Context
+    @Volatile private var ariaBroken = false
 
     fun init(context: Context) {
         if (::ctx.isInitialized) return
@@ -75,7 +76,13 @@ object Downloads {
     fun add(url: String, dest: File, title: String, size: Long): String {
         if (size > 0 && dest.length() == size && !control(dest).exists() && !sequential(dest).exists())
             return "${dest.name} is already downloaded"
-        val t = register(url, dest, title, size, true) ?: return "That download is already in the list"
+        // Tapping an installer that is paused or has failed carries it on.
+        tasks.firstOrNull { it.dest == dest }?.let {
+            if (it.state == DlState.RUNNING) return "Already downloading. Progress is shown below."
+            resume(it)
+            return "Resuming ${dest.name}"
+        }
+        val t = register(url, dest, title, size, true) ?: return "Already downloading. Progress is shown below."
         start(t)
         return "Downloading ${dest.name}. Pause or resume it under Downloads."
     }
@@ -137,7 +144,13 @@ object Downloads {
                 val aria = File(ctx.applicationInfo.nativeLibraryDir, "libaria2c.so")
                 synchronized(this) { t.interrupted = t.state != DlState.RUNNING }
                 val stop = { t.interrupted || cancel() }
-                val done = if (aria.canExecute()) withAria(aria, t, stop, progress) else plain(t, stop, progress)
+                val done = if (!ariaBroken && aria.canExecute()) {
+                    try { withAria(aria, t, stop, progress) } catch (e: IOException) {
+                        // This build's aria2 can't start its TLS library: use the built-in downloader instead.
+                        if ("OSSL_PROVIDER" !in e.message.orEmpty()) throw e
+                        ariaBroken = true; t.process = null; false
+                    }
+                } else plain(t, stop, progress)
                 if (!done) continue
                 if (t.size > 0 && t.dest.length() != t.size) { delete(t.dest); throw IOException("The file has the wrong size") }
                 drop(t)
