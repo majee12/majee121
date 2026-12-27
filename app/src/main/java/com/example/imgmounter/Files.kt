@@ -3,12 +3,25 @@ package com.example.imgmounter
 /** File operations run as root in the global mount namespace, so mounted images are reachable too. */
 suspend fun pasteItems(srcs: List<String>, dest: String, move: Boolean): String {
     val script = """
-        echo "TOTAL @(du -sck {{LIST}} 2>/dev/null | tail -n 1 | cut -f1)"; base=0
+        need=@(du -sck {{LIST}} 2>/dev/null | tail -n 1 | cut -f1); echo "TOTAL @need"; base=0
+        room() { set -- @(df -Pk {{DEST}} 2>/dev/null | tail -n 1); echo "@4"; }
+        if [ {{OP}} = copy ]; then
+          free=@(room)
+          case "@free@need" in *[!0-9]*) ;; *) [ "@need" -gt "@free" ] && { echo "NOSPACE @need @free"; exit 1; } ;; esac
+        fi
+        # exFAT, FAT and NTFS can't keep owners or permissions, and "cp -a" would report that as a failed copy.
+        t={{DEST}}/.probe@@; keep=-r
+        : > "@t" 2>/dev/null && chown 1000:1000 "@t" 2>/dev/null && chmod 600 "@t" 2>/dev/null && [ "@(stat -c %u:%a "@t" 2>/dev/null)" = 1000:600 ] && keep=-a
+        rm -f "@t"
         for s in {{LIST}}; do
           b=@{s##*/}; d={{DEST}}/@b; i=1
           while [ -e "@d" ]; do d={{DEST}}/@{b}_copy@i; i=@((i+1)); done
           ( while sleep 1; do k=@(du -sk "@d" 2>/dev/null | cut -f1); echo "AT @((base + @{k:-0}))"; done ) & P=@!
-          if [ "{{OP}}" = move ]; then mv -v "@s" "@d" || E=1; else cp -av "@s" "@d" 2>/dev/null || { rm -rf "@d"; cp -rv "@s" "@d" || E=1; }; fi
+          if [ "{{OP}}" = move ]; then mv -v "@s" "@d" || E=1; else
+            cp @keep -v "@s" "@d" 2>&1; rc=@?
+            # Report it, and remove the unfinished copy so it doesn't keep taking up space.
+            [ "@rc" = 0 ] || { E=1; echo "FAILED @rc @(room)"; rm -rf "@d"; }
+          fi
           kill @P 2>/dev/null
           k=@(du -sk "@d" 2>/dev/null | cut -f1); base=@((base + @{k:-0})); echo "AT @base"
         done
@@ -17,6 +30,7 @@ suspend fun pasteItems(srcs: List<String>, dest: String, move: Boolean): String 
         .replace("{{LIST}}", srcs.joinToString(" ") { q(it) }).replace("{{DEST}}", q(dest)).replace("{{OP}}", if (move) "move" else "copy")
     var total = 0L
     var why = ""
+    var reason = ""
     val (_, o) = Root.stream(ns(script)) { line ->
         when {
             line.startsWith("TOTAL ") -> { total = line.substringAfter(' ').trim().toLongOrNull() ?: 0; true }
@@ -27,6 +41,18 @@ suspend fun pasteItems(srcs: List<String>, dest: String, move: Boolean): String 
                 true
             }
             line.startsWith("cp:") || line.startsWith("mv:") -> { why = line; true }
+            line.startsWith("NOSPACE ") -> {
+                val (need, free) = line.split(' ').drop(1).map { it.toLong() * 1024 }
+                reason = "Not enough space: this needs ${human(need)}, but the destination has ${human(free)} free."
+                true
+            }
+            line.startsWith("FAILED ") -> {
+                val f = line.split(' ')
+                val free = f.getOrNull(2)?.toLongOrNull()
+                reason = "The copy stopped (code ${f.getOrNull(1)}" + (free?.let { ", ${human(it * 1024)} free" } ?: "") +
+                    "). A FAT32 partition can't hold a file over 4 GB."
+                true
+            }
             else -> {
                 Live.add(line.trimEnd('\'', '"').substringAfterLast('/'))
                 true
@@ -39,6 +65,7 @@ suspend fun pasteItems(srcs: List<String>, dest: String, move: Boolean): String 
         o.endsWith("ok") -> "${if (move) "Moved" else "Copied"} $n item${if (n > 1) "s" else ""}"
         "Read-only file system" in why -> "This image is mounted read-only. Unmount it, then mount it again with writing turned on."
         why.isNotEmpty() -> "$failed: ${why.takeLast(200)}"
+        reason.isNotEmpty() -> reason
         else -> failed
     }
 }
