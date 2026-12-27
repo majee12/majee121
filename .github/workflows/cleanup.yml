@@ -1,0 +1,21 @@
+name: Clean up old files
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Delete old copies at the top level only
+        run: |
+          # ':(glob)' stops * from reaching into folders, so app/ is never touched.
+          git rm -q --ignore-unmatch -- ':(glob)*.kt' ':(glob)ic_launcher*' \
+            AndroidManifest.xml imgview.c build.yml build-drivers.sh build-wtg-tools.sh env.sh \
+            wtg-install.sh 'build.gradle (11).kts' portable-registry.hsh WTG-PLAN.md
+          git status --short
+          if git diff --cached --quiet; then echo "Nothing to delete"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Remove old top-level copies"
+          git push
