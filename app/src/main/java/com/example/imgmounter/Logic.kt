@@ -152,12 +152,15 @@ suspend fun parsePartitions(file: String): List<Part> {
  */
 suspend fun fsOrderFor(file: String, offset: Long, fs: String): String {
     if (fs != "auto") return fs
+    // An APFS container says "NXSB" 32 bytes in. Only the bundled apfs-fuse can read it.
+    val start = readBytes(realPath(file), offset, 4096)
+    if (start.size >= 36 && String(start, 32, 4, Charsets.ISO_8859_1) == "NXSB") return "apfs"
     val head = readBytes(realPath(file), offset + 32768, 16384)
     if (head.size < 2100) return "ext4 vfat exfat ntfs3 hfsplus hfs iso9660 udf"
     val iso = String(head, 1, 5, Charsets.ISO_8859_1) == "CD001"
     val udf = String(head, Charsets.ISO_8859_1).let { it.contains("NSR02") || it.contains("NSR03") }
     return when {
-        udf -> "udf iso9660 ext4 vfat exfat ntfs3 hfsplus hfs"
+        udf -> if (Drivers.forTypes(listOf("udf")).isEmpty()) "udf iso9660" else "udf"
         iso -> "iso9660 udf ext4 vfat exfat ntfs3 hfsplus hfs"
         else -> "ext4 vfat exfat ntfs3 hfsplus hfs iso9660 udf"
     }

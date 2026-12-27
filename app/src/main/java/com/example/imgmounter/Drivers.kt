@@ -33,6 +33,7 @@ object Drivers {
         FsDriver("ext4", "libfuse2fs.so", "fuse2fs") { ro -> if (ro) "-o ro" else "-o rw" },
         FsDriver("exfat", "libexfatfuse.so", "exfat-fuse", shared = "-o allow_other,umask=0", args = { ro -> if (ro) "-o ro" else "-o rw" }),
         FsDriver("hfsplus", "libhfsfuse.so", "hfsfuse") { ro -> if (ro) "-o ro" else "-o rw" },
+        FsDriver("udf", "libudffuse.so", "udffuse") { _ -> "-o ro" },
         FsDriver("apfs", "libapfsfuse.so", "apfs-fuse") { _ -> "-o ro" }   // apfs-fuse is read-only by design
     )
 

@@ -291,7 +291,7 @@ fun App(resumeTick: Int = 0) {
                     else {
                         // The phone can't mount this ISO (usually no UDF driver). Ask before extracting: it writes the whole ISO to storage.
                         askExtract = f
-                        "Kernel can't mount this ISO (${r.second}). You can extract it instead."
+                        "Couldn't mount this ISO (${r.second}). You can extract it instead."
                     }
                 }
             })
@@ -696,7 +696,7 @@ fun MountDialog(
                 }
                 Text("Filesystem", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("auto", "iso9660", "udf", "ext4", "vfat", "exfat", "ntfs3", "hfsplus", "hfs").forEach {
+                    listOf("auto", "iso9660", "udf", "ext4", "vfat", "exfat", "ntfs3", "hfsplus", "hfs", "apfs").forEach {
                         PopChip(fs == it, { fs = it }, { Text(it) })
                     }
                 }

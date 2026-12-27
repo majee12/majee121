@@ -295,6 +295,15 @@ build_mkntfs() {
   check_flags "$WORK/ntfs-3g-mk/ntfsprogs/mkntfs" "label" && install_lib "$WORK/ntfs-3g-mk/ntfsprogs/mkntfs" libmkntfs.so
 }
 
+# --- udffuse: our own read-only UDF driver (native/udffuse), for kernels that can't mount Windows ISOs.
+build_udffuse() {
+  local src="$ROOT/native/udffuse/udffuse.c"
+  [ -f "$src" ] || return 1
+  "$CC" $CFLAGS -Wall -D_FILE_OFFSET_BITS=64 -I"$PREFIX/include" -I"$PREFIX/include/fuse3" "$src" -o "$WORK/udffuse" -static -L"$PREFIX/lib" -lfuse3 -lpthread -ldl \
+    >"$WORK/udffuse.log" 2>&1 || return 1
+  check_flags "$WORK/udffuse" "usage" && install_lib "$WORK/udffuse" libudffuse.so
+}
+
 # --- aria2c: the app's downloader (pause/resume, several connections). HTTPS comes from a static OpenSSL.
 # Linked against the phone's own libc, not fully static, so that name lookups work on Android.
 build_openssl() {
@@ -331,7 +340,7 @@ if ! build_fuse3; then
   tail -n 60 "$WORK/fuse3.log" 2>/dev/null || true
   exit 0
 fi
-for d in build_imgview build_ntfs3g build_mkntfs build_fuse2fs build_exfat build_hfsfuse build_apfsfuse; do
+for d in build_imgview build_ntfs3g build_mkntfs build_fuse2fs build_exfat build_hfsfuse build_apfsfuse build_udffuse; do
   $d || echo "::warning::$d failed (see $WORK/*.log); skipped"
 done
 # --- direct Windows install: our BCD writer, and wimlib linked against the libntfs-3g that mkntfs built
