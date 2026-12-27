@@ -174,5 +174,4 @@ fun EfiCard() {
         }
     }
     MacBuilderCard(busy) { act(it) }
-    MacInstallerCard()
 }

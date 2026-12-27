@@ -27,7 +27,7 @@ suspend fun prepareDmg(file: String, p: Prog, inside: PkgDmg? = null): Pair<Stri
             val length = inside?.length ?: raf.length()
             // An image with no UDIF trailer is already raw and only needs copying out.
             val udif = length >= 512 && run { raf.seek(start + length - 512); raf.readInt() == 0x6B6F6C79 }
-            val u = if (udif || inside == null) parseUdif(raf, start, length) else null
+            val u = if (udif) parseUdif(raf, start, length) else null
             val total = u?.let { it.totalSectors * 512 } ?: length
             val dir = out.parentFile!!
             if (!dir.isDirectory && !dir.mkdirs()) return@withContext null to "Could not create ${dir.path}. Allow file access for the app."
