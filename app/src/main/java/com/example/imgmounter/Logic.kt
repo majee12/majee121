@@ -82,6 +82,7 @@ fun ByteArray.guid(o: Int): String {
 }
 private val GPT = mapOf(
     "48465300-0000-11AA-AA11-00306543ECAC" to "Apple HFS+", 
+    "7C3457EF-0000-11AA-AA11-00306543ECAC" to "Apple APFS",
     "426F6F74-0000-11AA-AA11-00306543ECAC" to "Apple Boot", "C12A7328-F81F-11D2-BA4B-00A0C93EC93B" to "EFI System",
     "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7" to "Basic data", "0FC63DAF-8483-4772-9E79-3D69D8477DE4" to "Linux"
 )
@@ -97,6 +98,7 @@ suspend fun detectFs(file: String, off: Long): String {
     return when {
         b.str(1024, 2) == "H+" || b.str(1024, 2) == "HX" -> "hfsplus"
         b.str(1024, 2) == "BD" -> "hfs"
+        b.str(32, 4) == "NXSB" -> "apfs"
         b.u(1080, 2, false) == 0xEF53L -> "ext4"
         b.str(3, 4) == "NTFS" -> "ntfs3"
         b.str(3, 5) == "EXFAT" -> "exfat"

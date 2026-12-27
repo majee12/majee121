@@ -40,6 +40,8 @@ suspend fun formatImage(file: String, bytes: Long, fs: String, label: String): P
             "exfat" -> tool("mkfs.exfat", "-n ${q(l)} $f")
             "f2fs" -> tool("make_f2fs", "-l ${q(l)} $f")
             "ntfs" -> tool("mkntfs", "-F -f -L ${q(l)} $f")
+            // Android has no APFS formatter, so this one is bundled with the app.
+            "apfs" -> tool("${Drivers.nativeDir}/libmkapfs.so", "-L ${q(l)} $f", "mkapfs")
             else -> "true"
         }
         val (c, o) = Root.run(cmd)
@@ -122,6 +124,7 @@ suspend fun formatPartition(file: String, parts: List<Part>, index: Int, fs: Str
         "exfat" -> "mkfs.exfat" to "-n $l"
         "f2fs" -> "make_f2fs" to "-l $l"
         "ntfs" -> "mkntfs" to "-F -f -L $l"
+        "apfs" -> "${Drivers.nativeDir}/libmkapfs.so" to "-L $l"
         else -> return false to "Unknown filesystem"
     }
     val view = "/mnt/imgview/fmt_$base"

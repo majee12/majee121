@@ -304,6 +304,14 @@ build_udffuse() {
   check_flags "$WORK/udffuse" "usage" && install_lib "$WORK/udffuse" libudffuse.so
 }
 
+# --- mkapfs: the APFS formatter from linux-apfs/apfsprogs (experimental upstream).
+build_mkapfs() {
+  local d="$WORK/apfsprogs"
+  fetch https://github.com/linux-apfs/apfsprogs.git master "$d" || return 1
+  make -C "$d/mkapfs" CC="$CC" AR="$AR" LDFLAGS="-static" >"$WORK/mkapfs.log" 2>&1 || return 1
+  check_flags "$d/mkapfs/mkapfs" "usage" && install_lib "$d/mkapfs/mkapfs" libmkapfs.so
+}
+
 # --- aria2c: the app's downloader (pause/resume, several connections). HTTPS comes from a static OpenSSL.
 # Linked against the phone's own libc, not fully static, so that name lookups work on Android.
 build_openssl() {
@@ -340,7 +348,7 @@ if ! build_fuse3; then
   tail -n 60 "$WORK/fuse3.log" 2>/dev/null || true
   exit 0
 fi
-for d in build_imgview build_ntfs3g build_mkntfs build_fuse2fs build_exfat build_hfsfuse build_apfsfuse build_udffuse; do
+for d in build_imgview build_ntfs3g build_mkntfs build_fuse2fs build_exfat build_hfsfuse build_apfsfuse build_udffuse build_mkapfs; do
   $d || echo "::warning::$d failed (see $WORK/*.log); skipped"
 done
 # --- direct Windows install: our BCD writer, and wimlib linked against the libntfs-3g that mkntfs built

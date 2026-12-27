@@ -876,7 +876,8 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
     var confirm by remember { mutableStateOf(false) }
     val types = listOf(
         "raw" to "Blank", "ext4" to "ext4", "ext3" to "ext3", "ext2" to "ext2", "fat32" to "FAT32", "exfat" to "exFAT",
-        "ntfs" to "NTFS", "f2fs" to "F2FS", "hfsplus" to "HFS+ (macOS)"
+        "ntfs" to "NTFS", "f2fs" to "F2FS", "hfsplus" to "HFS+ (macOS)",
+        "apfs" to "APFS (macOS)"
     )
     val eff = if (mode == 2) "hfsplus" else fs
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -925,6 +926,7 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
                     types.forEach { (id, text) -> PopChip(fs == id, { fs = id }, { Text(text) }) }
                 }
                 if (eff == "hfsplus") Text("Built-in formatter (experimental). Check the result with fsck.hfsplus or on a Mac before trusting it.", style = MaterialTheme.typography.bodySmall, color = cs.primary)
+                if (eff == "apfs") Text("Experimental. The app can only read APFS, so add files to this volume on a Mac, and check it there with Disk Utility first.", style = MaterialTheme.typography.bodySmall, color = cs.primary)
                 if (eff != "raw") OutlinedTextField(label, { label = it }, label = { Text("Volume name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         }
