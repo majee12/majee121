@@ -1,0 +1,21 @@
+name: Apply update zip
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack the zip into the project
+        run: |
+          shopt -s nullglob
+          zips=(*update*.zip)
+          [ ${#zips[@]} -eq 1 ] || { echo "Put exactly one update zip at the top level (found ${#zips[@]})"; exit 1; }
+          unzip -o "${zips[0]}"
+          git rm -q -- "${zips[0]}"
+          git add -- app scripts native
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Apply ${zips[0]}"
+          git push
