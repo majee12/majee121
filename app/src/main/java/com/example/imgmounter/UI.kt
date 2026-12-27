@@ -222,7 +222,18 @@ fun App(resumeTick: Int = 0) {
             if (!storageOk && !askStorage) StorageBanner { grantStorage() }
             Box(Modifier.weight(1f)) {
                 when (tab) {
-                    0 -> Browse(path, clip, { clip = it }, { go(it) }, { if (isPkg(it)) extractFor = it else pick = it }, { b -> job { b() } })
+                    0 -> Browse(path, clip, { clip = it }, { go(it) }, { f ->
+                        when {
+                            isPkg(f) -> { extractFor = f }
+                            isDmg(f) -> job { pr ->
+                                val (img, msg) = prepareDmg(f, pr)
+                                // On success the mount window opens, so no result window is needed.
+                                if (img != null) { pr.reset(); pick = img }
+                                msg
+                            }
+                            else -> { pick = f }
+                        }
+                    }, { b -> job { b() } })
                     1 -> MountedList(mounts, onOpen = { go(disp(it)); tab = 0 }) { m -> job { p -> p.begin("Unmounting…", "Unmount"); unmountImage(m) } }
                     2 -> CreateScreen { file, bytes, fs, label, mnt, mode, src ->
                         job { p ->
