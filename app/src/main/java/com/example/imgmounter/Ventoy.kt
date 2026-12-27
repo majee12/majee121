@@ -100,22 +100,14 @@ fun downloadVentoy(ctx: Context, r: VentoyRelease, cancel: () -> Boolean, progre
     try {
         val archive = File(tmp, "release.tar.gz")
         val md = MessageDigest.getInstance("SHA-256")
-        val c = http(r.url)
-        val total = c.contentLength.toLong()
-        c.inputStream.use { inp ->
-            archive.outputStream().use { out ->
-                val buf = ByteArray(65536)
-                var got = 0L
-                while (true) {
-                    if (cancel()) throw IOException("Cancelled")
-                    val n = inp.read(buf)
-                    if (n < 0) break
-                    out.write(buf, 0, n); md.update(buf, 0, n); got += n
-                    Live.bytes(got.toLong()); Live.add("Ventoy " + r.version + " download")
-                    progress(if (total > 0) got.toFloat() / total else -1f)
-                }
-            }
+        val part = File(ctx.cacheDir, "dl/ventoy-${r.version}.tar.gz")
+        Downloads.fetch(r.url, part, "Ventoy ${r.version}", cancel, progress)
+        part.inputStream().use { inp ->
+            val buf = ByteArray(65536)
+            while (true) { val n = inp.read(buf); if (n < 0) break; md.update(buf, 0, n) }
         }
+        part.copyTo(archive, overwrite = true)
+        part.delete()
         val sha = md.digest().joinToString("") { "%02x".format(it) }
         if (sha != r.sha256) throw IOException("Checksum mismatch: the download is damaged or altered")
         untar(archive, tmp)

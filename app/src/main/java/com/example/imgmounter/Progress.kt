@@ -61,6 +61,12 @@ fun OperationScreen(title: String, steps: List<String>, step: Int, label: String
                     Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
                 }
                 Text("Keep IMG Mounter open and don't unplug any drive.")
+                // This screen covers the Downloads card, so a download made for this job is paused from here.
+                Downloads.tasks.filter { !it.keep }.forEach { t ->
+                    OutlinedButton({ if (t.state == DlState.RUNNING) Downloads.pause(t) else Downloads.resume(t) }) {
+                        Text(if (t.state == DlState.RUNNING) "Pause download" else "Resume download")
+                    }
+                }
                 Surface(color = cs.surfaceContainerLow, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         val bar = Modifier.fillMaxWidth().height(6.dp)

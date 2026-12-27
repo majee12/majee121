@@ -50,7 +50,10 @@ private fun addKext(cacheDir: File, name: String, into: File) {
     val assets = release.getJSONArray("assets")
     val asset = (0 until assets.length()).map { assets.getJSONObject(it) }
         .firstOrNull { it.getString("name").endsWith("-RELEASE.zip") } ?: throw IOException("$name has no RELEASE download")
-    val bytes = ghOpen(asset.getString("browser_download_url")).inputStream.use { it.readBytes() }
+    val zip = File(cacheDir, "dl/$name-${release.getString("tag_name")}.zip")
+    Downloads.fetch(asset.getString("browser_download_url"), zip, "$name.kext")
+    val bytes = zip.readBytes()
+    zip.delete()
     val want = asset.optString("digest").removePrefix("sha256:")
     val got = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     if (want.length == 64 && !want.equals(got, true)) throw IOException("$name failed its checksum")
@@ -179,7 +182,11 @@ suspend fun downloadOclpEfi(cacheDir: File, model: String): File = withContext(D
     if (BuildConfig.REPO.isEmpty()) throw IOException("Build the app with GitHub Actions to use this")
     val out = File(cacheDir, "oclp-efi").apply { deleteRecursively(); mkdirs() }
     val url = "https://github.com/${BuildConfig.REPO}/releases/download/oclp-efi/${model.replace(',', '_')}.zip"
-    ZipInputStream(ghOpen(url).inputStream.buffered()).use { z ->
+    val zip = File(cacheDir, "dl/oclp-${model.replace(',', '_')}.zip")
+    zip.delete() // the release asset is replaced under the same name, so never continue an old one
+    File(zip.path + ".aria2").delete()
+    Downloads.fetch(url, zip, "OCLP EFI for $model")
+    ZipInputStream(zip.inputStream().buffered()).use { z ->
         while (true) {
             val e = z.nextEntry ?: break
             val target = File(out, e.name)

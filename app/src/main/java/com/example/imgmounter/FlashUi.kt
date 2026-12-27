@@ -113,6 +113,7 @@ fun FlashScreen() {
             PopChip(dmg, { dmg = true; efi = false; ventoy = false }, { Text("DMG → IMG") })
         }
         // Bootable ISO uses the controls below; every other mode has its own card.
+        DownloadsCard()
         if (dmg) DmgCard() else if (efi) EfiCard() else if (ventoy) VentoyCard() else if (wtg) DirectInstallCard() else {
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

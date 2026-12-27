@@ -9,6 +9,8 @@ import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 private const val OC_API = "https://api.github.com/repos/acidanthera/OpenCorePkg/releases/latest"
@@ -33,22 +35,17 @@ suspend fun downloadOpenCore(cacheDir: File): File = withContext(Dispatchers.IO)
     val expected = asset.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")
         ?: throw IOException("The release has no checksum, so it can't be verified")
     out.deleteRecursively(); out.mkdirs()
-    val zip = File(out, "release.zip")
+    // Downloaded outside [out], which is cleared above, so a partial file survives for the next try.
+    val zip = File(cacheDir, "dl/OpenCore-$version.zip")
+    val job = currentCoroutineContext()
+    Downloads.fetch(asset.getString("browser_download_url"), zip, "OpenCore $version", { !job.isActive })
     val hash = MessageDigest.getInstance("SHA-256")
-    var got = 0L
-    ghOpen(asset.getString("browser_download_url")).inputStream.use { input ->
-        zip.outputStream().use { file ->
-            val buf = ByteArray(1 shl 16)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                file.write(buf, 0, n); hash.update(buf, 0, n); got += n
-                Live.bytes(got)
-            }
-        }
+    zip.inputStream().use { input ->
+        val buf = ByteArray(1 shl 16)
+        while (true) { val n = input.read(buf); if (n < 0) break; hash.update(buf, 0, n) }
     }
     if (!hash.digest().joinToString("") { "%02x".format(it) }.equals(expected, ignoreCase = true)) {
-        out.deleteRecursively(); throw IOException("The download failed its checksum")
+        zip.delete(); out.deleteRecursively(); throw IOException("The download failed its checksum")
     }
     ZipInputStream(zip.inputStream().buffered()).use { z ->
         while (true) {

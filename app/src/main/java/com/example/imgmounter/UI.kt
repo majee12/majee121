@@ -67,6 +67,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Drivers.nativeDir = applicationInfo.nativeLibraryDir
+        Downloads.init(this)
         Prefs.load(this)
         Background.askNotifications(this)
         if (Prefs.keepRunning) Background.startService(this)

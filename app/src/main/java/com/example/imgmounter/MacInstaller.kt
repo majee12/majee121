@@ -1,8 +1,5 @@
 package com.example.imgmounter
 
-import android.app.DownloadManager
-import android.content.Context
-import android.net.Uri
 import android.os.Environment
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -11,8 +8,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -64,19 +61,15 @@ private suspend fun macReleases(suffix: String): List<MacRelease> = withContext(
     all.filter { it.url !in public }.sortedByDescending { it.date }
 }
 
-private fun download(ctx: Context, r: MacRelease): String = try {
+private fun download(r: MacRelease): String = try {
     val name = "InstallAssistant-${r.version}-${r.build}.pkg"
-    val request = DownloadManager.Request(Uri.parse(r.url.replace("http://", "https://")))
-        .setTitle("macOS ${r.version} (${r.build})")
-        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-        .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
-    (ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
-    "Downloading $name to Downloads. See the notification for progress."
+    val folder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+    if (!folder.isDirectory && !folder.mkdirs() || !folder.canWrite()) "Allow file access for the app, then try again"
+    else Downloads.add(r.url.replace("http://", "https://"), File(folder, name), "macOS ${r.version} (${r.build})", r.size)
 } catch (e: Exception) { "Could not start the download: ${e.message}" }
 
 @Composable
 fun MacInstallerCard() {
-    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var channel by remember { mutableIntStateOf(0) }
     var list by remember { mutableStateOf<List<MacRelease>>(emptyList()) }
@@ -102,7 +95,7 @@ fun MacInstallerCard() {
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (status.isNotEmpty()) Text(status)
             list.forEach { r ->
-                OutlinedButton({ status = download(ctx, r) }, Modifier.fillMaxWidth()) {
+                OutlinedButton({ status = download(r) }, Modifier.fillMaxWidth()) {
                     Text("macOS ${r.version} (${r.build})\n${r.date}  ${human(r.size)}")
                 }
             }
