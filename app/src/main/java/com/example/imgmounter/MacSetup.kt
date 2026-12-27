@@ -27,7 +27,7 @@ private const val HS_CATALOG = "https://swscan.apple.com/content/catalogs/others
     "index-10.13-10.12-10.11-10.10-10.9-mountainlion-lion-snowleopard-leopard.merged-1.sucatalog"
 
 /** What an offline High Sierra installer is put together from. */
-private val HS_FILES = listOf(
+internal val HS_FILES = listOf(
     "InstallAssistantAuto.pkg", "InstallESDDmg.pkg", "BaseSystem.dmg", "BaseSystem.chunklist",
     "InstallInfo.plist", "AppleDiagnostics.dmg", "AppleDiagnostics.chunklist"
 )
@@ -150,13 +150,13 @@ fun MacSetupCard() {
                 PopChip(newer, { newer = true }, { Text("Big Sur & newer") })
             }
             Text(
-                if (newer) "You can download the installer here. Writing it to a drive comes later."
-                else "Step 1 of the High Sierra installer: get and check Apple's files. Writing the drive comes next.",
+                if (newer) "Download InstallAssistant.pkg, then choose it below to create the installer. Intel Macs only; experimental."
+                else "Step 1 of the High Sierra installer: get and check Apple's files. Then create the installer below, with no internet needed.",
                 style = MaterialTheme.typography.bodySmall
             )
         }
     }
-    if (newer) MacInstallerCard() else HighSierraCard()
+    if (newer) { MacInstallerCard(); MacWriterCard(newer = true) } else HighSierraCard()
 }
 
 @Composable
@@ -167,10 +167,6 @@ private fun HighSierraCard() {
     var busy by remember { mutableStateOf(false) }
     var frac by remember { mutableFloatStateOf(-1f) }
     var file by remember { mutableStateOf("") }
-    var drives by remember { mutableStateOf<List<UsbBlock>>(emptyList()) }
-    var drive by remember { mutableStateOf<UsbBlock?>(null) }
-    var refresh by remember { mutableIntStateOf(0) }
-    LaunchedEffect(refresh) { drive = null; drives = usbBlocks() }
 
     fun find() {
         busy = true; status = ""
@@ -204,19 +200,5 @@ private fun HighSierraCard() {
     }
     DownloadsCard(installers = true)
 
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Installer drive", style = MaterialTheme.typography.titleMedium)
-            if (drives.isEmpty()) Text("No USB drive found. Connect one of 16 GB or more and tap Refresh.", style = MaterialTheme.typography.bodySmall)
-            drives.forEach { d ->
-                Row(Modifier.fillMaxWidth().clickable { drive = d }, verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(drive == d, { drive = d })
-                    Text(d.title)
-                }
-            }
-            OutlinedButton({ refresh++ }) { Text("Refresh") }
-            drive?.let { Text("Writing will erase everything on ${it.title}.", color = MaterialTheme.colorScheme.error) }
-            Button({}, Modifier.fillMaxWidth(), enabled = false) { Text("Write boot volume (next step)") }
-        }
-    }
+    MacWriterCard(newer = false)
 }

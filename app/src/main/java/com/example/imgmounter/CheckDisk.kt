@@ -20,7 +20,7 @@ private fun checker(fs: String): Triple<String, String, String>? = when (fs) {
 }
 
 /** Makes sure nothing is using the target. Returns why it can't be checked, or null. */
-private suspend fun release(path: String, usb: UsbBlock?): String? {
+internal suspend fun releaseTarget(path: String, usb: UsbBlock?): String? {
     val script = if (usb == null) """
         [ -z "@(losetup -j {{P}} 2>/dev/null)" ] || echo "The image is mounted. Unmount it first"
         grep -qxF {{P}} /config/usb_gadget/*/functions/mass_storage*/lun*/file 2>/dev/null && echo "The image is shared over USB. Stop sharing it first"
@@ -42,7 +42,7 @@ private suspend fun release(path: String, usb: UsbBlock?): String? {
 
 /** Reads the whole target once, then checks (or repairs) each partition through its own loop device. */
 private suspend fun checkDisk(path: String, usb: UsbBlock?, repair: Boolean, step: (String) -> Unit): String {
-    release(path, usb)?.let { return it }
+    releaseTarget(path, usb)?.let { return it }
     val report = StringBuilder()
     step("Reading every sector. This can take a long time.")
     val (read, why) = Root.run(ns("dd if=${q(path)} of=/dev/null bs=1048576 2>&1"))

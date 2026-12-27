@@ -79,6 +79,12 @@ fun pkgDmgs(path: String): List<PkgDmg> = try {
     }
 } catch (e: Exception) { emptyList() }
 
+/** Decompresses a package Payload (pbzx or gzip) into the cpio archive inside it. */
+fun decodePayload(src: File, out: OutputStream) {
+    if (startsWith(src, 'p'.code, 'b'.code, 'z'.code, 'x'.code)) unpbzx(src, out)
+    else GZIPInputStream(src.inputStream()).use { it.copyTo(out) }
+}
+
 /**
  * Extracts a macOS installer package (a xar archive) with 7-Zip, then unpacks each Payload and Scripts
  * archive inside it (pbzx or gzip around cpio) into a "..._files" folder beside it.

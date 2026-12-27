@@ -348,7 +348,16 @@ if ! build_fuse3; then
   tail -n 60 "$WORK/fuse3.log" 2>/dev/null || true
   exit 0
 fi
-for d in build_imgview build_ntfs3g build_mkntfs build_fuse2fs build_exfat build_hfsfuse build_apfsfuse build_udffuse build_mkapfs; do
+# --- hfsedit: our tool (native/hfsedit) on libdmg-hfsplus's HFS+ library, to add files to a Mac volume.
+build_hfsedit() {
+  local d="$WORK/libdmg-hfsplus"
+  fetch https://github.com/planetbeing/libdmg-hfsplus master "$d" || return 1
+  "$CC" $CFLAGS -static -D_FILE_OFFSET_BITS=64 -I"$d/includes" "$ROOT/native/hfsedit/hfsedit.c" "$d/common/abstractfile.c" \
+    $(ls "$d"/hfs/*.c | grep -v '/hfs\.c$') -o "$WORK/hfsedit" -lz >"$WORK/hfsedit.log" 2>&1 || { tail -20 "$WORK/hfsedit.log"; return 1; }
+  check_flags "$WORK/hfsedit" "usage" && install_lib "$WORK/hfsedit" libhfsedit.so
+}
+
+for d in build_hfsedit build_imgview build_ntfs3g build_mkntfs build_fuse2fs build_exfat build_hfsfuse build_apfsfuse build_udffuse build_mkapfs; do
   $d || echo "::warning::$d failed (see $WORK/*.log); skipped"
 done
 # --- direct Windows install: our BCD writer, and wimlib linked against the libntfs-3g that mkntfs built
