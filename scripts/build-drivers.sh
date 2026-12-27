@@ -306,7 +306,7 @@ build_openssl() {
   ( cd "$d" && curl -fsSL --retry 3 -o "openssl-$v.tar.gz" "$url" && curl -fsSL --retry 3 -o sum "$url.sha256" \
     && echo "$(awk '{print $1}' sum)  openssl-$v.tar.gz" | sha256sum -c - && tar -xzf "openssl-$v.tar.gz" --strip-components=1 \
     && env -u CC -u CXX -u AR -u RANLIB -u CFLAGS -u LDFLAGS ANDROID_NDK_ROOT="$NDK" PATH="$BIN:$PATH" \
-         ./Configure "$target" -D__ANDROID_API__=$API no-shared no-tests no-docs --prefix="$PREFIX" --libdir=lib \
+         ./Configure "$target" -D__ANDROID_API__=$API no-shared no-module no-tests no-docs --prefix="$PREFIX" --libdir=lib \
     && env -u CC -u CXX -u AR -u RANLIB -u CFLAGS -u LDFLAGS PATH="$BIN:$PATH" make -j"$JOBS" build_libs \
     && env -u CC -u CXX -u AR -u RANLIB -u CFLAGS -u LDFLAGS PATH="$BIN:$PATH" make install_dev )
 }
