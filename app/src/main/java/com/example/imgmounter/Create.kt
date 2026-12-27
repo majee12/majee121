@@ -41,7 +41,8 @@ suspend fun formatImage(file: String, bytes: Long, fs: String, label: String): P
             "f2fs" -> tool("make_f2fs", "-l ${q(l)} $f")
             "ntfs" -> tool("mkntfs", "-F -f -L ${q(l)} $f")
             // Android has no APFS formatter, so this one is bundled with the app.
-            "apfs" -> tool("${Drivers.nativeDir}/libmkapfs.so", "-L ${q(l)} $f", "mkapfs")
+            // The size is given in 4 KiB blocks, so mkapfs doesn't have to measure the file itself.
+            "apfs" -> tool("${Drivers.nativeDir}/libmkapfs.so", "-L ${q(l)} ${q(realPath(file))} ${bytes / 4096}", "mkapfs")
             else -> "true"
         }
         val (c, o) = Root.run(cmd)
@@ -146,7 +147,7 @@ suspend fun formatPartition(file: String, parts: List<Part>, index: Int, fs: Str
           echo 'Could not isolate the partition safely, so nothing was written'
         else
           dd if=/dev/zero of="@T" bs=1048576 count=1 conv=notrunc 2>/dev/null
-          O=@({{TOOL}} {{ARGS}} "@T" 2>&1); R=@?
+          O=@({{TOOL}} {{ARGS}} "@T" {{BLOCKS}} 2>&1); R=@?
           sync
           [ @R = 0 ] || echo "@O" | tail -n 2
         fi
@@ -154,6 +155,7 @@ suspend fun formatPartition(file: String, parts: List<Part>, index: Int, fs: Str
         umount {{VIEW}} 2>/dev/null; rmdir {{VIEW}} 2>/dev/null
         exit @R
     """.trimIndent().replace("@", "$").replace("{{TOOL}}", tool).replace("{{ARGS}}", args)
+        .replace("{{BLOCKS}}", if (fs == "apfs") (p.size / 4096).toString() else "")
         .replace("{{OFF}}", p.offset.toString()).replace("{{LEN}}", p.size.toString())
         .replace("{{VIEW}}", q(view)).replace("{{IMGVIEW}}", q("${Drivers.nativeDir}/${Drivers.IMGVIEW_LIB}"))
         .replace("{{F}}", q(real))
