@@ -40,6 +40,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 
 private val Light = lightColorScheme(
     primary = Color(0xFF1B6B73), onPrimary = Color.White,
@@ -150,6 +152,7 @@ fun App(resumeTick: Int = 0) {
     var diag by remember { mutableStateOf("") }
     var clip by remember { mutableStateOf<Clip?>(null) }
     var extractFor by remember { mutableStateOf<String?>(null) }
+    var pkgChoice by remember { mutableStateOf<Pair<String, List<PkgDmg>>?>(null) }
     var askExtract by remember { mutableStateOf<String?>(null) }
     var hfs by remember { mutableStateOf<HfsVolume?>(null) }
     var hfsCopy by remember { mutableStateOf<List<HEntry>?>(null) }
@@ -224,7 +227,11 @@ fun App(resumeTick: Int = 0) {
                 when (tab) {
                     0 -> Browse(path, clip, { clip = it }, { go(it) }, { f ->
                         when {
-                            isPkg(f) -> { extractFor = f }
+                            // A package holding disk images offers to open them; any other one is extracted.
+                            isPkg(f) -> scope.launch {
+                                val dmgs = withContext(Dispatchers.IO) { pkgDmgs(f).filter { it.stored } }
+                                if (dmgs.isEmpty()) extractFor = f else pkgChoice = f to dmgs
+                            }
                             isDmg(f) -> job { pr ->
                                 val (img, msg) = prepareDmg(f, pr)
                                 // On success the mount window opens, so no result window is needed.
@@ -282,6 +289,29 @@ fun App(resumeTick: Int = 0) {
     }
     }
 
+    pkgChoice?.let { (pkg, dmgs) ->
+        AlertDialog(
+            onDismissRequest = { pkgChoice = null },
+            title = { Text("Open package") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Mount a disk image from inside it. Only that image is unpacked, which needs about its own size in free space.")
+                    dmgs.forEach { dmg ->
+                        Button({
+                            pkgChoice = null
+                            job { pr ->
+                                val (img, msg) = prepareDmg(pkg, pr, dmg)
+                                if (img != null) { pr.reset(); pick = img }
+                                msg
+                            }
+                        }, Modifier.fillMaxWidth()) { Text("Mount ${dmg.name} (${human(dmg.length)})") }
+                    }
+                }
+            },
+            confirmButton = { TextButton({ extractFor = pkg; pkgChoice = null }) { Text("Extract everything") } },
+            dismissButton = { TextButton({ pkgChoice = null }) { Text("Cancel") } }
+        )
+    }
     pick?.let { f ->
         MountDialog(f, onDismiss = { pick = null }, onUsb = { pick = null; usbFile = f; tab = 3 },
             onExtract = { extractFor = f; pick = null },

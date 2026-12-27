@@ -320,18 +320,17 @@ class FileSink(private val path: String, private val extraBytes: Long) : Sink {
 class UdifChunk(val type: Long, val sector: Long, val sectors: Long, val off: Long, val len: Long)
 class Udif(val chunks: List<UdifChunk>, val totalSectors: Long)
 
-fun parseUdif(raf: RandomAccessFile): Udif {
-    val size = raf.length()
+fun parseUdif(raf: RandomAccessFile, start: Long = 0L, size: Long = raf.length() - start): Udif {
     if (size < 1024) throw IOException("Not an Apple disk image")
     val k = ByteArray(512)
-    raf.seek(size - 512); raf.readFully(k)
+    raf.seek(start + size - 512); raf.readFully(k)
     val bb = ByteBuffer.wrap(k)
     if (bb.getInt(0) != 0x6B6F6C79) throw IOException("Not an Apple UDIF disk image (no 'koly' trailer)")
-    val dataFork = bb.getLong(24)
+    val dataFork = start + bb.getLong(24)
     val xmlOff = bb.getLong(216); val xmlLen = bb.getLong(224)
     if (xmlLen <= 0 || xmlLen > (64L shl 20)) throw IOException("This DMG variant has no block map")
     val x = ByteArray(xmlLen.toInt())
-    raf.seek(xmlOff); raf.readFully(x)
+    raf.seek(start + xmlOff); raf.readFully(x)
     val text = String(x, Charsets.UTF_8)
     val chunks = ArrayList<UdifChunk>()
     for (m in Regex("<data>([^<]*)</data>").findAll(text)) {

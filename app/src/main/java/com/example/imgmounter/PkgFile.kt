@@ -4,6 +4,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.tukaani.xz.XZInputStream
 import java.io.*
+import java.util.zip.InflaterInputStream
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
 import java.util.zip.GZIPInputStream
 
 fun isPkg(path: String) = path.endsWith(".pkg", ignoreCase = true)
@@ -33,6 +36,48 @@ private fun unpbzx(src: File, out: OutputStream) {
         }
     }
 }
+
+/** A .dmg inside a package: [offset] and [length] locate its bytes in the .pkg file itself. */
+class PkgDmg(val name: String, val offset: Long, val length: Long, val stored: Boolean)
+
+private fun Element.child(tag: String): Element? {
+    var n = firstChild
+    while (n != null) { if (n is Element && n.tagName == tag) return n; n = n.nextSibling }
+    return null
+}
+
+/**
+ * Lists the disk images in a xar package from its table of contents, without extracting anything.
+ * Returns an empty list for a file that isn't a xar archive or can't be read.
+ */
+fun pkgDmgs(path: String): List<PkgDmg> = try {
+    RandomAccessFile(path, "r").use { raf ->
+        // Header: "xar!", header size (16 bit), version, compressed and full size of the zlib-packed XML list.
+        if (raf.readInt() != 0x78617221) return emptyList()
+        val header = raf.readUnsignedShort()
+        raf.readUnsignedShort()
+        val packed = raf.readLong()
+        val full = raf.readLong()
+        if (packed !in 1..(16L shl 20) || full !in 1..(64L shl 20)) return emptyList()
+        val input = ByteArray(packed.toInt())
+        raf.seek(header.toLong()); raf.readFully(input)
+        val xml = InflaterInputStream(input.inputStream()).use { it.readBytes() }
+        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(xml.inputStream())
+        val files = doc.getElementsByTagName("file")
+        (0 until files.length).mapNotNull { i ->
+            val file = files.item(i) as Element
+            val name = file.child("name")?.textContent.orEmpty()
+            val data = file.child("data")
+            if (!name.endsWith(".dmg", ignoreCase = true) || data == null) return@mapNotNull null
+            val offset = data.child("offset")?.textContent?.trim()?.toLongOrNull() ?: return@mapNotNull null
+            val length = data.child("length")?.textContent?.trim()?.toLongOrNull() ?: return@mapNotNull null
+            val start = header + packed + offset
+            if (offset < 0 || length <= 0 || start + length > raf.length()) return@mapNotNull null
+            // "octet-stream" means the bytes are in the package exactly as they are.
+            PkgDmg(name, start, length, data.child("encoding")?.getAttribute("style") == "application/octet-stream")
+        }
+    }
+} catch (e: Exception) { emptyList() }
 
 /**
  * Extracts a macOS installer package (a xar archive) with 7-Zip, then unpacks each Payload and Scripts
