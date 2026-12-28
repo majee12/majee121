@@ -9,6 +9,14 @@ import java.io.IOException
 private const val BOOT = "AssetData/boot"
 private const val MANIFESTS = "$BOOT/Firmware/Manifests"
 
+/** Where the installer's version file lands after unpacking. */
+const val MEDIA_VERSION_PATH = "$BOOT/SystemVersion.plist"
+
+/** The major macOS version in a SystemVersion.plist, such as 15 for "15.7.1". */
+fun systemMajor(plist: File): Int? = plist.takeIf { it.isFile }?.let {
+    Regex("<key>ProductVersion</key>\\s*<string>(\\d+)").find(it.readText())?.groupValues?.get(1)?.toIntOrNull()
+}
+
 /** What to take out of the installer's update zip. */
 val MEDIA_ZIP_PATHS = listOf(
     "$BOOT/Firmware/usr/standalone/i386/boot.efi",

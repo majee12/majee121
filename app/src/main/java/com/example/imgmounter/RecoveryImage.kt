@@ -26,17 +26,19 @@ val RECOVERY_RELEASES = listOf(
     RecoveryRelease(11, "Big Sur", "Mac-2BD1B31983FE1663")
 )
 
+/** Tahoe is the last macOS that runs on Intel Macs. */
+const val LAST_INTEL_MACOS = 26
+
 /** The major version in an installer's file name, such as 26 for InstallAssistant-26.7.5-25G450.pkg. */
 fun installerMajor(name: String): Int? =
     Regex("InstallAssistant-(\\d+)\\.").find(name)?.groupValues?.get(1)?.toInt()
 
 private fun recoveryDir(downloads: File, major: Int) = File(downloads, "macOS-recovery/$major")
 
-/** A downloaded image for [major], or the newest one when the version isn't known. */
-fun findRecovery(downloads: File, major: Int?): File? =
-    (if (major != null) listOf(major) else RECOVERY_RELEASES.map { it.major })
-        .map { File(recoveryDir(downloads, it), "BaseSystem.dmg") }
-        .firstOrNull { it.isFile && File(it.parentFile, "BaseSystem.chunklist").isFile }
+/** The downloaded image for [major], if it and its chunk list are both there. */
+fun findRecovery(downloads: File, major: Int): File? =
+    File(recoveryDir(downloads, major), "BaseSystem.dmg")
+        .takeIf { it.isFile && File(it.parentFile, "BaseSystem.chunklist").isFile }
 
 // Apple's public key for chunk lists.
 private val APPLE_KEY = BigInteger(

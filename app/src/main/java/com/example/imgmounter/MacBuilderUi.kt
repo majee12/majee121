@@ -65,6 +65,10 @@ fun MacBuilderCard(busy: Boolean, act: (suspend () -> String) -> Unit) {
             if (model.max < os && (model.max == 10 || !model.avx2))
                 Text("Old Mac: it may not boot without patches only OpenCore Legacy Patcher has.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
 
+            if (os == LAST_INTEL_MACOS && model.max < os)
+                Text("Apple doesn't support Tahoe on this model, and neither does OpenCore Legacy Patcher 2.5.1. Sequoia is the safer choice.",
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Build", "Extras", "Security", "Debug").forEachIndexed { i, n -> PopChip(tab == i, { tab = i }, { Text(n) }) }
             }

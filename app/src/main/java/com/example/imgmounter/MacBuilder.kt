@@ -24,7 +24,7 @@ val MAC_MODELS: List<MacModel> =
     group(13, true, "MacBook10,1 MacBookPro14,1 MacBookPro14,3 iMac18,1 iMac18,3") +
     group(14, true, "MacBookAir8,1 MacBookAir8,2") +
     group(15, true, "MacBookAir9,1 MacBookPro15,1 MacBookPro15,2 MacBookPro16,3 iMac19,1 iMacPro1,1 Macmini8,1") +
-    group(26, true, "MacBookPro16,1 MacBookPro16,2 iMac20,1 MacPro7,1")
+    group(26, true, "MacBookPro16,1 MacBookPro16,2 MacBookPro16,4 iMac20,1 iMac20,2 MacPro7,1")
 
 val MACOS = listOf(11 to "Big Sur", 12 to "Monterey", 13 to "Ventura", 14 to "Sonoma", 15 to "Sequoia", 26 to "Tahoe")
 

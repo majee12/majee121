@@ -153,17 +153,12 @@ private suspend fun writeInstaller(
             ?.takeIf { !File(it, "SharedSupport.dmg").isFile && !File(it, "BaseSystem.dmg").isFile }
             ?.let { File(it, "InstallESD.dmg") }
         val legacy = esdInApp ?: picked?.takeIf { isLegacyInstaller(it) }
-        // Big Sur and newer: a downloaded startup system, so it needn't be dug out of the installer.
-        val major = installerMajor(picked?.name ?: "")
+        // Refuse early when the file name already shows an Apple silicon release. The version is checked
+        // again against the installer's own files, because a name may not carry it.
+        val named = installerMajor(picked?.name ?: "")
         val modernApp = appDir != null && File(appDir, "Contents/SharedSupport/SharedSupport.dmg").isFile
-        val recovery = if (legacy == null && (isPkgFile || modernApp)) findRecovery(downloads(), major) else null
-        if (recovery != null) {
-            step("Checking the startup system")
-            if (!appleImageIntact(recovery, File(recovery.parentFile, "BaseSystem.chunklist")))
-                return@withContext "Failed: the downloaded startup system is damaged. Download it again. Nothing was erased"
-        } else if (major != null && major >= 12) {
-            return@withContext "Failed: macOS $major needs its startup system. Download $major in the Startup system card first. Nothing was erased"
-        }
+        if (legacy == null && named != null && named > LAST_INTEL_MACOS)
+            return@withContext "Failed: macOS $named runs only on Apple silicon. Tahoe (26) is the last for Intel Macs. Nothing was erased"
         // Big Sur and newer are laid out as createinstallmedia does it: one volume that boots into the installer.
         val media = legacy == null && (isPkgFile || modernApp)
         val need = if (legacy != null) legacy.length() * 3 + (3L shl 30)
@@ -180,7 +175,7 @@ private suspend fun writeInstaller(
         var appBytes = 0L
         var removals = emptyList<String>()
         val boot = File(work, "boot")
-        var chunklist: File? = recovery?.let { File(it.parentFile, "BaseSystem.chunklist") }
+        var chunklist: File? = null
 
         /** Unpacks the installer app from the package's Payload. */
         suspend fun unpackPackage(file: File): File? {
@@ -223,7 +218,51 @@ private suspend fun writeInstaller(
             val paths = MEDIA_ZIP_PATHS.joinToString(" ") { q(it) }
             val (code, out) = run7z("${q(sevenZip)} x -y -bb1 -bsp1 -o${q(realPath(boot.path))} ${q(realPath(zip.path))} $paths", progress)
             if (code != 0) throw IOException("the boot files could not be unpacked (code $code) ${out.takeLast(200)}")
-            val base = recovery ?: zipBaseSystem(zip).also {
+            // The startup system must be the same macOS as the installer.
+            val major = systemMajor(File(boot, MEDIA_VERSION_PATH))
+                ?: throw IOException("the installer doesn't say which macOS it is")
+            if (major > LAST_INTEL_MACOS)
+                throw IOException("macOS $major runs only on Apple silicon. Tahoe (26) is the last for Intel Macs. Nothing was erased")
+            /** The startup system out of the installer itself, or null with the reason in [why]. */
+            var why = ""
+            suspend fun rebuilt(): File? = try {
+                val patch = take(zip, BASE_PATCH_PATH, "patch")
+                val list = take(zip, BASE_LIST_PATH, "chunklist")
+                val size = chunklistSize(list) ?: throw IOException("its checksum list can't be read")
+                if (work.usableSpace < size + (1L shl 30)) throw IOException("there isn't enough free space on the phone")
+                step("Rebuilding the startup system")
+                val image = File(work, "BaseSystem.dmg")
+                unpackReplacementPatch(patch, image, size, { !running.isActive }) { done ->
+                    Live.bytes(done, size); progress(done.toFloat() / size)
+                }
+                patch.delete()
+                step("Checking the startup system")
+                if (!matchesChunklist(image, list) {}) throw IOException("the result doesn't match Apple's checksums")
+                chunklist = list
+                image
+            } catch (e: IOException) {
+                running.ensureActive()
+                why = e.message ?: "unknown error"
+                File(work, "patch").deleteRecursively(); File(work, "BaseSystem.dmg").delete()
+                null
+            }
+
+            /** A startup system downloaded earlier, for when the installer's own can't be used. */
+            fun downloaded(): File? {
+                val image = findRecovery(downloads(), major) ?: return null
+                step("Checking the downloaded startup system")
+                val list = File(image.parentFile, "BaseSystem.chunklist")
+                if (!appleImageIntact(image, list))
+                    throw IOException("the downloaded startup system is damaged. Download it again. Nothing was erased")
+                chunklist = list
+                return image
+            }
+
+            // Only Big Sur carries a whole BaseSystem.dmg; later ones are rebuilt from the installer's patch.
+            val base = if (major >= 12) rebuilt() ?: downloaded()
+                ?: throw IOException("the startup system couldn't be taken from this installer: $why. " +
+                    "Download $major in the Startup system card and try again. Nothing was erased")
+            else downloaded() ?: zipBaseSystem(zip).also {
                 chunklist = try { take(zip, "BaseSystem.chunklist", "chunklist") } catch (e: IOException) { null }
             }
             zip.delete()
@@ -438,7 +477,8 @@ private suspend fun writeInstaller(
         }
         if (code == 0 && out.lines().any { it == "OK" } && media)
             "Installer written to ${usb?.title ?: image}. Hold Option while the Mac starts (on a PC, use your OpenCore menu) " +
-                "and pick $label. The installer opens by itself."
+                "and pick $label. The installer opens by itself. On a Mac with a T2 chip, first allow booting from external " +
+                "media: start with Command-R and open Startup Security Utility."
         else if (code == 0 && out.lines().any { it == "OK" } && app != null)
             "Installer written to ${usb?.title ?: image}. Hold Option while the Mac starts and pick it. To install with no internet, " +
                 "don't use Reinstall macOS: open Utilities > Terminal and run:\nbash /start.command"

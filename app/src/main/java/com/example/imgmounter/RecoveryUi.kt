@@ -33,7 +33,7 @@ fun RecoveryCard() {
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Startup system", style = MaterialTheme.typography.titleMedium)
-            Text("Download this once for the version you're installing. macOS 12 and newer need it; after that, creating the installer needs no internet.")
+            Text("Usually not needed: the app first builds the startup system from the installer. Download it only if creating the installer asks for it.")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 RECOVERY_RELEASES.forEachIndexed { i, r ->
                     PopChip(pick == i, { if (!running) { pick = i; result = "" } }, { Text("${r.major} ${r.name}") })
