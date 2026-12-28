@@ -127,8 +127,10 @@ private fun save(url: String, token: String, into: File, progress: (Float) -> Un
 /** Downloads and verifies the image. Files only get their real names once Apple's signature checks out. */
 fun downloadRecovery(
     release: RecoveryRelease, downloads: File, step: (String) -> Unit, progress: (Float) -> Unit,
-    server: String = "http://osrecovery.apple.com", key: BigInteger = APPLE_KEY
+    server: String = "http://osrecovery.apple.com", key: BigInteger = APPLE_KEY,
+    cancel: () -> Boolean = { false }
 ): File {
+    fun stopIfCancelled() { if (cancel()) throw IOException("Cancelled") }
     step("Asking Apple for the ${release.name} startup system")
     val hello = open("$server/")
     val session = try {
@@ -156,20 +158,31 @@ fun downloadRecovery(
     val dir = recoveryDir(downloads, release.major)
     if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Can't create ${dir.path}")
     val list = File(dir, "chunklist.part")
-    val image = File(dir, "image.part")
+    // Named after the file Apple offers, so an interrupted download of the same image carries on.
+    val address = field("AU")
+    val image = File(dir, "image-${address.substringBefore('?').hashCode()}.part")
+    dir.listFiles().orEmpty().filter { it.name.startsWith("image") && !it.name.startsWith(image.name) }.forEach { it.delete() }
     try {
         step("Downloading the checksum list")
         save(field("CU"), field("CT"), list) {}
+        stopIfCancelled()
         step("Downloading the startup system")
-        save(field("AU"), field("AT"), image, progress)
+        Downloads.fetch(
+            address, image, "${release.name} startup system", cancel, progress,
+            listOf("User-Agent: $AGENT", "Cookie: AssetToken=${field("AT")}")
+        )
+        stopIfCancelled()
         step("Checking Apple's signature")
-        if (!appleImageIntact(image, list, key, progress)) throw IOException("The download failed Apple's signature check")
+        if (!appleImageIntact(image, list, key) { stopIfCancelled(); progress(it) }) {
+            image.delete()
+            throw IOException("The download failed Apple's signature check")
+        }
         val dmg = File(dir, "BaseSystem.dmg")
         val chunks = File(dir, "BaseSystem.chunklist")
         dmg.delete(); chunks.delete()
         if (!image.renameTo(dmg) || !list.renameTo(chunks)) throw IOException("Can't save the download")
         return dmg
     } finally {
-        image.delete(); list.delete()
+        list.delete() // the image part stays, to be resumed
     }
 }

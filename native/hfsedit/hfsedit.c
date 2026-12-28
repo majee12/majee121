@@ -48,7 +48,9 @@ int main(int argc, char **argv) {
     if (!io) fail("cannot open the volume");
     Volume *v = openVolume(io);
     if (!v) fail("not an HFS+ volume");
-    grow_hfs(v, strtoull(argv[2], NULL, 10));
+    /* A volume that already fills its partition has nothing to grow. */
+    uint64_t wanted = strtoull(argv[2], NULL, 10);
+    if (wanted / v->volumeHeader->blockSize > v->volumeHeader->totalBlocks) grow_hfs(v, wanted);
     FILE *m = fopen(argv[3], "r");
     if (!m) fail("cannot open the manifest");
     static char line[8192];

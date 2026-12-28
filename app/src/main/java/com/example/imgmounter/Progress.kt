@@ -43,6 +43,16 @@ val Operation = Prog()
 fun OperationScreen(title: String, steps: List<String>, step: Int, label: String, fraction: Float, onCancel: (() -> Unit)? = null) {
     val cs = MaterialTheme.colorScheme
     val view = LocalView.current
+    var seconds by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        val start = android.os.SystemClock.elapsedRealtime()
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            seconds = ((android.os.SystemClock.elapsedRealtime() - start) / 1000).toInt()
+            Live.flush()
+        }
+    }
+    fun clock(s: Long) = if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
     Dialog(
         onDismissRequest = {},
         properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false)
@@ -63,6 +73,7 @@ fun OperationScreen(title: String, steps: List<String>, step: Int, label: String
                 Text("Keep IMG Mounter open and don't unplug any drive.")
                 // This screen covers the Downloads card, so a download made for this job is paused from here.
                 Downloads.tasks.filter { !it.keep }.forEach { t ->
+                    Text("Downloading " + t.title + if (t.info.isEmpty()) "" else "\n" + t.info)
                     OutlinedButton({ if (t.state == DlState.RUNNING) Downloads.pause(t) else Downloads.resume(t) }) {
                         Text(if (t.state == DlState.RUNNING) "Pause download" else "Resume download")
                     }
@@ -77,9 +88,24 @@ fun OperationScreen(title: String, steps: List<String>, step: Int, label: String
                             }
                             LinearProgressIndicator(progress = { fraction.coerceIn(0f, 1f) }, modifier = bar, strokeCap = StrokeCap.Round)
                         } else LinearProgressIndicator(modifier = bar, strokeCap = StrokeCap.Round)
-                        Text(label.ifEmpty { "Working…" })
-                        Live.lines.forEach {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(label.ifEmpty { "Working…" }, style = MaterialTheme.typography.titleMedium)
+                        if (Live.done > 0) Text(
+                            human(Live.done) + if (Live.total > 0) " of " + human(Live.total) else " done",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        val left = if (Live.total > Live.done && Live.rate > 0) ((Live.total - Live.done) / Live.rate).toLong() else -1L
+                        Text(
+                            "Running for " + clock(seconds.toLong()) + if (left >= 0) " · about " + clock(left) + " left" else "",
+                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
+                        )
+                        // Newest last and in full: it is the file being worked on now.
+                        Live.lines.forEachIndexed { i, name ->
+                            val current = i == Live.lines.lastIndex
+                            Text(
+                                name, style = MaterialTheme.typography.bodySmall,
+                                color = if (current) cs.onSurface else cs.onSurfaceVariant,
+                                maxLines = if (current) 6 else 2, overflow = TextOverflow.Ellipsis
+                            )
                         }
                         if (onCancel != null) TextButton(onCancel) { Text("Cancel") }
                     }

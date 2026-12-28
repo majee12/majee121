@@ -36,7 +36,7 @@ suspend fun pasteItems(srcs: List<String>, dest: String, move: Boolean): String 
             line.startsWith("TOTAL ") -> { total = line.substringAfter(' ').trim().toLongOrNull() ?: 0; true }
             line.startsWith("AT ") -> {
                 val kb = line.substringAfter(' ').trim().toLongOrNull() ?: 0
-                Live.bytes(kb * 1024)
+                Live.bytes(kb * 1024, total * 1024)
                 if (total > 0) Operation.fraction = (kb.toFloat() / total).coerceIn(0f, 1f)
                 true
             }
@@ -54,7 +54,8 @@ suspend fun pasteItems(srcs: List<String>, dest: String, move: Boolean): String 
                 true
             }
             else -> {
-                Live.add(line.trimEnd('\'', '"').substringAfterLast('/'))
+                // "cp -v" prints the source and destination; show where the file is going, with its folders.
+                Live.add(line.substringAfterLast(" -> ").removePrefix("cp ").removePrefix("mv ").trim('\'', '"'))
                 true
             }
         }

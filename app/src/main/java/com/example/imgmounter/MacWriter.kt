@@ -1,5 +1,10 @@
 package com.example.imgmounter
 
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import android.os.Environment
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -45,6 +50,25 @@ private val START_SCRIPT = """
     "@RUN"
 """.trimIndent().replace("@", "$") + "\n"
 
+/** Reports how much has passed through, for steps that have no other measure. */
+private class CountingStream(private val out: OutputStream) : OutputStream() {
+    private var done = 0L
+    override fun write(b: Int) { out.write(b); done++ }
+    override fun write(b: ByteArray, off: Int, len: Int) { out.write(b, off, len); done += len; Live.bytes(done) }
+}
+
+/** Runs 7-Zip and passes on the file it is working on and its percentage. */
+private suspend fun run7z(command: String, progress: (Float) -> Unit): Pair<Int, String> {
+    val percent = Regex("^(\\d{1,3})%")
+    return Root.stream(ns("$command 2>&1")) { line ->
+        val pct = percent.find(line)
+        if (pct != null) progress(pct.groupValues[1].toInt() / 100f)
+        val name = if (line.startsWith("- ")) line.drop(2) else if (pct != null && " - " in line) line.substringAfter(" - ") else null
+        if (name != null) Live.add(name)
+        pct != null || name != null
+    }
+}
+
 private fun downloads() = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
 
 /** Finished download folders, found on the phone so that no internet is needed. Newest first. */
@@ -72,6 +96,7 @@ private fun unpackApp(cpio: File, into: File, lines: MutableList<String>): Strin
             if (name == "TRAILER!!!") break
             val match = APP_NAME.find(name)
             if (match != null && app == null) app = match.value
+            if (match != null) Live.add(name.substring(match.range.first))
             val path = if (match != null) "/" + name.substring(match.range.first) else null
             val type = mode and 61440            // S_IFMT
             val perms = mode and 4095
@@ -112,8 +137,11 @@ private fun patchInfo(text: String): String {
 }
 
 private suspend fun writeInstaller(
-    libDir: String, src: File?, picked: File?, appDir: File?, usb: UsbBlock?, image: String, step: (String) -> Unit, progress: (Float) -> Unit
+    libDir: String, src: File?, picked: File?, appDir: File?, usb: UsbBlock?, image: String, onWriting: () -> Unit, report: (String) -> Unit, progress: (Float) -> Unit
 ): String = withContext(Dispatchers.IO) {
+    val running = coroutineContext
+    // Every new step first checks for Cancel.
+    val step: (String) -> Unit = { running.ensureActive(); report(it) }
     val tool = "$libDir/libhfsedit.so"
     if (!File(tool).exists()) return@withContext "Failed: this build has no HFS+ writer. Check the hfsedit log in the GitHub build"
     val work = File("/sdcard/IMGMounter/mac")
@@ -158,7 +186,9 @@ private suspend fun writeInstaller(
             val payload = pkg.walkTopDown().firstOrNull { it.isFile && it.name == "Payload" }
                 ?: throw IOException("the installer package has no Payload")
             val cpio = File(work, "app.cpio")
-            cpio.outputStream().buffered().use { decodePayload(payload, it) }
+            step("Decompressing the installer app")
+            cpio.outputStream().buffered().use { decodePayload(payload, CountingStream(it)) }
+            step("Saving the installer app's files")
             app = unpackApp(cpio, work, found)
             cpio.delete(); payload.delete()
             if (app == null) throw IOException("no macOS installer app was found in the package")
@@ -168,7 +198,8 @@ private suspend fun writeInstaller(
         /** Takes the files matching [pattern] out of a disk image or zip. */
         suspend fun take(archive: File, pattern: String, into: String): File {
             val dir = File(work, into)
-            val (code, out) = Root.run(ns("${q(sevenZip)} e -y -r -o${q(realPath(dir.path))} ${q(realPath(archive.path))} ${q(pattern)} 2>&1"))
+            step("Taking $pattern out of ${archive.name}")
+            val (code, out) = run7z("${q(sevenZip)} e -y -r -bb1 -bsp1 -o${q(realPath(dir.path))} ${q(realPath(archive.path))} ${q(pattern)}", progress)
             return dir.listFiles()?.maxByOrNull { it.length() }
                 ?: throw IOException("$pattern wasn't found in ${archive.name} (code $code) ${out.takeLast(200)}")
         }
@@ -234,13 +265,18 @@ private suspend fun writeInstaller(
             if (compressed) {
                 val sink = FileSink(base.path, 0L)
                 try {
-                    udifConvert(raf, parseUdif(raf), sink, { false }) {}
+                    val udif = parseUdif(raf)
+                    val size = udif.totalSectors * 512
+                    udifConvert(raf, udif, sink, { !running.isActive }) { done ->
+                        Live.bytes(done, size); Live.add(baseDmg.name)
+                        if (size > 0) progress(done.toFloat() / size)
+                    }
                     sink.finish()
                 } catch (e: IOException) {
                     if (e.message?.contains("LZFSE") != true) throw e
                     // 7-Zip reads LZFSE. It gives the volumes on their own, and the largest is the startup system.
                     val dir = File(work, "volumes")
-                    val (code, out) = Root.run(ns("${q(sevenZip)} x -y -tdmg -o${q(realPath(dir.path))} ${q(realPath(baseDmg.path))} 2>&1"))
+                    val (code, out) = run7z("${q(sevenZip)} x -y -bb1 -bsp1 -tdmg -o${q(realPath(dir.path))} ${q(realPath(baseDmg.path))}", progress)
                     val volume = dir.listFiles()?.maxByOrNull { it.length() }
                         ?: throw IOException("7-Zip could not unpack ${baseDmg.name} (code $code) ${out.takeLast(200)}")
                     sink.close()
@@ -300,10 +336,12 @@ private suspend fun writeInstaller(
 
         val target = usb?.path ?: realPath(image)
         // The volume that receives the installer: a new empty one, or the copy of Apple's startup system.
-        val copySystem = "dd if=${q(base.path)} of=${'$'}d bs=1048576 iflag=skip_bytes,count_bytes skip=${hfs.offset} count=${hfs.size} 2>/dev/null || fail 'Could not copy BaseSystem'"
+        val copySystem = "track dd if=${q(base.path)} of=${'$'}d bs=1048576 iflag=skip_bytes,count_bytes skip=${hfs.offset} count=${hfs.size} 2>/dev/null || fail 'Could not copy BaseSystem'"
         val fillVolume = if (!twoParts) copySystem else {
             val bytes = hfsSectors * 512
-            val empty = HfsPlus.build(HNode("InstallData", true), "InstallData", (bytes / 4096).toInt())
+            // Room in the catalog for every file up front: hfsedit fails ("BTree inconsistent") if it has to grow it.
+            val spare = (lines.size / 3 + 2048).coerceAtMost(8192)
+            val empty = HfsPlus.build(HNode("InstallData", true), "InstallData", (bytes / 4096).toInt(), spare)
             val first = File(work, "data-head").apply { writeBytes(empty.head) }
             val last = File(work, "data-alt").apply { writeBytes(empty.alt) }
             "dd if=${q(first.path)} of=${'$'}d bs=4096 conv=notrunc 2>/dev/null || fail 'Could not format the data volume'\n" +
@@ -318,34 +356,66 @@ private suspend fun writeInstaller(
         val prepare = if (usb == null) "truncate -s ${disk * 512} ${q(target)} || fail 'Could not create the image (FAT32 storage cannot hold it)'"
         else "[ \"$(cat /sys/block/${usb.name}/queue/logical_block_size)\" = 512 ] || fail '4K-sector drives are not supported'"
         val sourceCheck = appDir?.let { "[ -f ${q(realPath(File(it, "Contents/Info.plist").path))} ] || fail 'The installer app is missing or is on the drive being erased'" } ?: ":"
+        // Runs a command and reports every second how much it has read, as the only sign of life on a huge file.
+        val track = "track() { \"${'$'}@\" & P=${'$'}!; while kill -0 ${'$'}P 2>/dev/null; do sleep 1; " +
+            "set -- ${'$'}(grep '^rchar' /proc/${'$'}P/io 2>/dev/null); [ -n \"${'$'}2\" ] && echo \"AT ${'$'}2\"; done; wait ${'$'}P; }"
         val script = listOf(
+            track,
             "fail() { echo \"FAIL ${'$'}1\"; [ -n \"${'$'}e\" ] && losetup -d ${'$'}e; [ -n \"${'$'}d\" ] && losetup -d ${'$'}d; exit 1; }",
+            "echo 'STEP Preparing the target'",
             prepare,
             sourceCheck,
+            "echo 'STEP Writing the partition table'",
             "dd if=${q(headFile.path)} of=${q(target)} bs=512 conv=notrunc 2>/dev/null || fail 'Could not write the partition table'",
             "dd if=${q(tailFile.path)} of=${q(target)} bs=512 seek=${disk - 33} conv=notrunc 2>/dev/null || fail 'Could not write the backup table'",
+            "echo 'STEP Formatting the EFI partition'",
             "e=${'$'}(losetup -f); losetup -o ${espStart * 512} -S ${espSectors * 512} ${'$'}e ${q(target)} || fail 'No loop device'",
             "newfs_msdos -F 32 -L EFI ${'$'}e >/dev/null 2>&1",
             "losetup -d ${'$'}e; e=",
+            if (twoParts) "echo 'STEP Copying the Apple startup system'" else ":",
             systemCopy,
             "d=${'$'}(losetup -f); losetup -o ${hfsStart * 512} -S ${hfsSectors * 512} ${'$'}d ${q(target)} || fail 'No loop device'",
+            if (twoParts) "echo 'STEP Formatting the data volume'" else "echo 'STEP Copying the startup system'",
             fillVolume,
-            "${q(tool)} ${'$'}d ${hfsSectors * 512} ${q(manifest.path)} 2>&1 || fail 'Could not add the installer files'",
+            "echo 'STEP Adding the installer files'",
+            "track ${q(tool)} ${'$'}d ${hfsSectors * 512} ${q(manifest.path)} 2>&1 || fail 'Could not add the installer files'",
+            "echo 'STEP Saving everything to the drive. This can take several minutes'",
             "sync; losetup -d ${'$'}d",
             "echo OK"
         ).joinToString("\n")
         // Progress by bytes: hfsedit names each file as it starts it.
         val sizes = lines.filter { it.startsWith("F\t") }.map { it.split('\t') }.associate { it[1] to File(disp(it[2])).length() }
         val total = sizes.values.sum().coerceAtLeast(1)
-        var added = 0L
+        var expected = 0L
+        // The last chance to stop. A half-written drive can't be used, so there is no Cancel from here on.
+        running.ensureActive()
+        onWriting()
         val (code, out) = Root.stream(ns(script)) { line ->
-            val size = if (line.startsWith("adding ")) sizes[line.removePrefix("adding ")] else null
-            if (size != null) {
-                progress(added.toFloat() / total)
-                added += size
-                step("Adding " + line.substringAfterLast('/'))
+            when {
+                line.startsWith("STEP ") -> {
+                    val stage = line.removePrefix("STEP ")
+                    expected = when {
+                        stage == "Adding the installer files" -> total
+                        stage.startsWith("Copying") -> hfs.size
+                        else -> 0L
+                    }
+                    Live.bytes(0, expected); progress(-1f); report(stage)
+                    true
+                }
+                line.startsWith("AT ") -> {
+                    val read = line.removePrefix("AT ").trim().toLongOrNull() ?: 0L
+                    Live.bytes(if (expected > 0) minOf(read, expected) else read, expected)
+                    if (expected > 0) progress((read.toFloat() / expected).coerceAtMost(0.99f))
+                    true
+                }
+                line.startsWith("adding ") -> {
+                    val path = line.removePrefix("adding ")
+                    report("Adding " + path.substringAfterLast('/') + (sizes[path]?.let { " (" + human(it) + ")" } ?: ""))
+                    Live.add(path)
+                    true
+                }
+                else -> false
             }
-            size != null
         }
         if (code == 0 && out.lines().any { it == "OK" } && twoParts)
             "Installer written to ${usb?.title ?: image}. Hold Option while the Mac starts and pick macOS Base System. " +
@@ -377,6 +447,8 @@ fun MacWriterCard(newer: Boolean) {
     var result by remember { mutableStateOf("") }
     var frac by remember { mutableFloatStateOf(-1f) }
     var confirm by remember { mutableStateOf(false) }
+    var job by remember { mutableStateOf<Job?>(null) }
+    var writing by remember { mutableStateOf(false) }
     val legacyPicked = chosen.isNotBlank() && isLegacyInstaller(File(chosen))
     val image = File(downloads(), if (legacyPicked) "OSX-installer.img" else if (newer) "macOS-installer.img" else "HighSierra-installer.img").path
     LaunchedEffect(refresh) { drive = null; drives = usbBlocks() }
@@ -407,10 +479,13 @@ fun MacWriterCard(newer: Boolean) {
             return
         }
         val usb = if (toUsb) drive ?: return else null
-        running = true; result = ""; frac = -1f; Live.clear()
-        Background.scope.launch {
+        running = true; writing = false; result = ""; frac = -1f; Live.clear()
+        job = Background.scope.launch {
             try {
-                Background.working(ctx) { result = writeInstaller(ctx.applicationInfo.nativeLibraryDir, src, picked, appDir, usb, image, { phase = it }) { frac = it } }
+                Background.working(ctx) { result = writeInstaller(ctx.applicationInfo.nativeLibraryDir, src, picked, appDir, usb, image, { writing = true }, { phase = it }) { frac = it } }
+            } catch (e: CancellationException) {
+                result = "Cancelled. Nothing was written to the target"
+                throw e
             } finally { running = false }
         }
     }
@@ -451,7 +526,8 @@ fun MacWriterCard(newer: Boolean) {
             Button({ if (toUsb) confirm = true else start() }, Modifier.fillMaxWidth(), enabled = !running && missingTools.isEmpty() && (!toUsb || drive != null)) {
                 Text("Create installer")
             }
-            if (running) OperationScreen("Creating installer…", listOf("Create"), 0, phase, frac, onCancel = null)
+            if (running) OperationScreen("Creating installer…", listOf("Create"), 0, phase, frac,
+                onCancel = if (writing) null else ({ phase = "Cancelling after this step…"; job?.cancel(); Unit }))
             if (result.isNotEmpty()) Text(result)
         }
     }

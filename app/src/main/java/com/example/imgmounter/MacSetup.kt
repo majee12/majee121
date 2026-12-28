@@ -1,5 +1,9 @@
 package com.example.imgmounter
 
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import android.os.Environment
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -118,7 +122,8 @@ private suspend fun verify(r: MacOld, progress: (Float, String) -> Unit): String
     if (missing.isNotEmpty()) return@withContext "Not ready: ${missing.joinToString { it.name }} still missing"
     var done = 0L
     val total = r.size.coerceAtLeast(1)
-    fun tick(n: Long, name: String) { done += n; Live.bytes(done); progress(done.toFloat() / total, name) }
+    val running = coroutineContext
+    fun tick(n: Long, name: String) { running.ensureActive(); done += n; Live.bytes(done, total); progress(done.toFloat() / total, name) }
     for (f in r.files) {
         val file = File(dir, f.name)
         Live.add(f.name)
@@ -172,6 +177,7 @@ private fun OldMacCard() {
     var busy by remember { mutableStateOf(false) }
     var frac by remember { mutableFloatStateOf(-1f) }
     var file by remember { mutableStateOf("") }
+    var job by remember { mutableStateOf<Job?>(null) }
 
     fun find() {
         busy = true; status = ""
@@ -195,15 +201,16 @@ private fun OldMacCard() {
                 Button({ status = startDownloads(r) }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Download") }
                 OutlinedButton({
                     busy = true; status = ""; frac = 0f; Live.clear()
-                    scope.launch {
+                    job = scope.launch {
                         try { status = verify(r) { f, name -> frac = f; file = name }; Outcome.message = status }
+                        catch (e: CancellationException) { status = "Verification cancelled"; throw e }
                         catch (e: Exception) { status = "Could not verify: ${e.message}" }
                         finally { busy = false; frac = -1f }
                     }
                 }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Verify") }
                 Text("Saved in Download/macOS-${r.version}-${r.build}", style = MaterialTheme.typography.bodySmall)
             }
-            if (busy && frac >= 0f) OperationScreen("Verifying…", listOf("Verify"), 0, file, frac, onCancel = null)
+            if (busy && frac >= 0f) OperationScreen("Verifying…", listOf("Verify"), 0, file, frac, onCancel = { job?.cancel() })
             else if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (status.isNotEmpty()) Text(status)
         }

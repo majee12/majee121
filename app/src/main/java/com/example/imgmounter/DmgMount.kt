@@ -35,7 +35,8 @@ suspend fun prepareDmg(file: String, p: Prog, inside: PkgDmg? = null): Pair<Stri
             part.delete()
             p.begin("Opening DMG…", "Unpack disk image")
             fun report(done: Long) {
-                Live.bytes(done)
+                Live.bytes(done, total)
+                Live.add(out.name)
                 p.at(0, "Unpacking", if (total > 0) done.toFloat() / total else -1f)
             }
             val sink = FileSink(part.path, 0L)

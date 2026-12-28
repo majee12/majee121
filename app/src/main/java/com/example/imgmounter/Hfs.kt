@@ -89,7 +89,8 @@ object HfsPlus {
     }
 
     /** [forceTotal] = exact number of 4 KiB blocks (multiple of 8) when formatting an existing image; 0 = auto size. */
-    fun build(root: HNode, label: String, forceTotal: Int = 0): HfsImage {
+    /** [spareNodes] = empty catalog nodes to set aside, for a volume that another tool will add many files to. */
+    fun build(root: HNode, label: String, forceTotal: Int = 0, spareNodes: Int = 0): HfsImage {
         val nowSec = System.currentTimeMillis() / 1000
         val top = HNode(label, true, 0, nowSec, 493); top.kids.addAll(root.kids)
         val flat = ArrayList<Triple<HNode, Int, Int>>()
@@ -128,7 +129,7 @@ object HfsPlus {
             return btree(recs.map { it.key to (it.key + it.data) }) to recs.size
         }
 
-        val catBlocks = 1 + catalog(emptyMap()).first.nodes.size
+        val catBlocks = 1 + catalog(emptyMap()).first.nodes.size + spareNodes
         val slack = maxOf(2048L, dataBlocks / 4)
         val aGuess = (dataBlocks + catBlocks) / 8 / BS + 2
         var total = if (forceTotal > 0) forceTotal.toLong() else 3 + aGuess + catBlocks + dataBlocks + slack + 1
@@ -143,7 +144,7 @@ object HfsPlus {
         var cur = dataStart
         for ((n, _, c) in files) { val b = ((n.size + BS - 1) / BS).toInt(); starts[c] = cur to b; cur += b }
         val (tree, nrecs) = catalog(starts)
-        check(tree.nodes.size + 1 == catBlocks)
+        check(tree.nodes.size + 1 + spareNodes == catBlocks)
 
         val now = mac(nowSec)
         val arr = ByteArray(dataStart * BS)
@@ -164,7 +165,7 @@ object HfsPlus {
 
         val ext = BS * (1 + a); val cat = BS * (2 + a)
         System.arraycopy(header(0, 0, 0, 0, 0, 1, 0, BS, 10, 2), 0, arr, ext, BS)
-        System.arraycopy(header(tree.depth, tree.root, nrecs, 1, tree.leaves, tree.nodes.size + 1, 0, catBlocks * BS, 516, 6), 0, arr, cat, BS)
+        System.arraycopy(header(tree.depth, tree.root, nrecs, 1, tree.leaves, catBlocks, spareNodes, catBlocks * BS, 516, 6), 0, arr, cat, BS)
         for ((i, nb) in tree.nodes.withIndex()) System.arraycopy(nb, 0, arr, cat + BS * (1 + i), BS)
 
         val copies = files.filter { it.first.size > 0 }.map { Triple(it.first.src, starts[it.third]!!.first.toLong(), it.first.size) }

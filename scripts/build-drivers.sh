@@ -354,6 +354,8 @@ build_hfsedit() {
   fetch https://github.com/planetbeing/libdmg-hfsplus master "$d" || return 1
   "$CC" $CFLAGS -static -D_FILE_OFFSET_BITS=64 -I"$d/includes" "$ROOT/native/hfsedit/hfsedit.c" "$d/common/abstractfile.c" \
     $(ls "$d"/hfs/*.c | grep -v '/hfs\.c$') -o "$WORK/hfsedit" -lz >"$WORK/hfsedit.log" 2>&1 || { tail -20 "$WORK/hfsedit.log"; return 1; }
+  # Recorded so that this version can be pinned later.
+  echo "libdmg-hfsplus commit: $(git -C "$d" rev-parse HEAD)" >>"$WORK/hfsedit.log"
   check_flags "$WORK/hfsedit" "usage" && install_lib "$WORK/hfsedit" libhfsedit.so
 }
 

@@ -20,7 +20,9 @@ suspend fun legacySource(sevenZip: String, input: File, work: File, step: (Strin
         val dir = File(work, into)
         step("Unpacking ${archive.name}")
         // 7-Zip can report warnings on Apple images, so what counts is whether the files arrive.
-        Root.run(ns("${q(sevenZip)} x -y -o${q(realPath(dir.path))} ${q(realPath(archive.path))} 2>&1"))
+        Root.stream(ns("${q(sevenZip)} x -y -bb1 -o${q(realPath(dir.path))} ${q(realPath(archive.path))} 2>&1")) { line ->
+            line.startsWith("- ").also { if (it) Live.add(line.drop(2)) }
+        }
         return dir
     }
     fun find(dir: File, name: String) = dir.walkTopDown().firstOrNull { it.name.equals(name, ignoreCase = true) }

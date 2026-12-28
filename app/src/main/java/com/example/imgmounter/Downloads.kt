@@ -25,7 +25,7 @@ import org.json.JSONObject
 enum class DlState { RUNNING, PAUSED, FAILED, CANCELLED }
 
 /** [keep] downloads are listed again after the app restarts, and stay listed when they fail. */
-class DlTask(val url: String, val dest: File, val title: String, val size: Long, val keep: Boolean) {
+class DlTask(val url: String, val dest: File, val title: String, val size: Long, val keep: Boolean, val headers: List<String> = emptyList()) {
     var state by mutableStateOf(DlState.RUNNING)
     var fraction by mutableFloatStateOf(-1f)
     var info by mutableStateOf("")
@@ -65,9 +65,9 @@ object Downloads {
     }
 
     @Synchronized
-    private fun register(url: String, dest: File, title: String, size: Long, keep: Boolean): DlTask? {
+    private fun register(url: String, dest: File, title: String, size: Long, keep: Boolean, headers: List<String> = emptyList()): DlTask? {
         if (tasks.any { it.dest == dest }) return null
-        return DlTask(url, dest, title, size, keep).also { tasks.add(it); save() }
+        return DlTask(url, dest, title, size, keep, headers).also { tasks.add(it); save() }
     }
 
     private fun drop(t: DlTask) { tasks.remove(t); save() }
@@ -98,8 +98,11 @@ object Downloads {
      * Downloads to [dest] and returns when it is complete, waiting while the user has it paused.
      * Blocks, so call it off the main thread.
      */
-    fun fetch(url: String, dest: File, title: String, cancel: () -> Boolean = { false }, progress: (Float) -> Unit = {}) {
-        val t = register(url, dest, title, 0, false) ?: throw IOException("$title is already downloading")
+    fun fetch(
+        url: String, dest: File, title: String, cancel: () -> Boolean = { false }, progress: (Float) -> Unit = {},
+        headers: List<String> = emptyList()
+    ) {
+        val t = register(url, dest, title, 0, false, headers) ?: throw IOException("$title is already downloading")
         transfer(t, cancel, progress)
     }
 
@@ -172,8 +175,8 @@ object Downloads {
             "--auto-file-renaming=false", "--file-allocation=none", "--auto-save-interval=1", "--summary-interval=1",
             "--max-connection-per-server=8", "--split=8", "--min-split-size=1M", "--max-tries=5", "--retry-wait=3",
             "--enable-color=false", "--ca-certificate=" + certificates().path,
-            "--stop-with-process=" + AndroidProcess.myPid(), t.url
-        )
+            "--stop-with-process=" + AndroidProcess.myPid()
+        ) + t.headers.map { if (it.startsWith("User-Agent: ")) "--user-agent=" + it.substringAfter(": ") else "--header=$it" } + t.url
         val p = ProcessBuilder(command).redirectErrorStream(true).start()
         synchronized(this) { t.process = p; if (stop()) p.destroy() }
         val status = Regex("""\[#\w+ (\S+?)/(\S+?)\((\d+)%\).*?DL:([^\s\]]+)""")
@@ -206,6 +209,7 @@ object Downloads {
         val c = URL(t.url).openConnection() as HttpURLConnection
         c.connectTimeout = 15000; c.readTimeout = 30000
         c.setRequestProperty("User-Agent", "ImgMounter")
+        t.headers.forEach { c.setRequestProperty(it.substringBefore(": "), it.substringAfter(": ")) }
         if (have > 0) c.setRequestProperty("Range", "bytes=$have-")
         val code = c.responseCode
         if (code == 416) { t.dest.delete(); c.disconnect(); return false }

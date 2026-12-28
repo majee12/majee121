@@ -1,5 +1,8 @@
 package com.example.imgmounter
 
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import android.os.Environment
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +25,7 @@ fun RecoveryCard() {
     var phase by remember { mutableStateOf("") }
     var frac by remember { mutableFloatStateOf(-1f) }
     var result by remember { mutableStateOf("") }
+    var job by remember { mutableStateOf<Job?>(null) }
     val release = RECOVERY_RELEASES[pick]
     val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
     val ready = !running && findRecovery(downloads, release.major) != null
@@ -38,22 +42,23 @@ fun RecoveryCard() {
             if (ready) Text("${release.name} is ready on this phone.")
             Button({
                 running = true; result = ""; frac = -1f
-                Background.scope.launch {
+                job = Background.scope.launch {
                     try {
                         Background.working(ctx) {
                             result = withContext(Dispatchers.IO) {
                                 try {
-                                    downloadRecovery(release, downloads, { phase = it; frac = -1f }, { frac = it })
+                                    downloadRecovery(release, downloads, { phase = it; frac = -1f }, { frac = it }, cancel = { !isActive })
                                     "${release.name} startup system downloaded and verified"
                                 } catch (e: Exception) {
                                     "Failed: ${e.message}"
                                 }
                             }
                         }
-                    } finally { running = false }
+                    } catch (e: CancellationException) { result = "Cancelled"; throw e }
+                    finally { running = false }
                 }
             }, Modifier.fillMaxWidth(), enabled = !running) { Text(if (ready) "Download again" else "Download (about 1 GB)") }
-            if (running) OperationScreen("Downloading…", listOf("Download"), 0, phase, frac, onCancel = null)
+            if (running) OperationScreen("Downloading…", listOf("Download"), 0, phase, frac, onCancel = { job?.cancel() })
             if (result.isNotEmpty()) Text(result)
         }
     }
