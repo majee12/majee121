@@ -128,6 +128,8 @@ V=@(cat "@D/file" 2>/dev/null)
 }
 
 suspend fun shareUsb(file: String, ro: Boolean, cd: Boolean, mode: String): String {
+    // Switching the port to share would disconnect a drive being written.
+    Locks.blocked(Locks.DRIVE, Locks.file(file))?.let { return "Failed: $it" }
     val script = (hdr(q(realPath(file)), if (ro) "1" else "0", if (cd) "1" else "0", mode) + COMMON + "\n" + START).replace("@", "$")
     val (c, o) = Root.run("sh -c " + q(script))
     if (c != 0) {

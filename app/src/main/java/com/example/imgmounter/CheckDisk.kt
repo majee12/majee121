@@ -109,12 +109,15 @@ fun CheckDiskCard() {
     fun start(repair: Boolean) {
         val usb = if (toUsb) drive ?: return else null
         val path = usb?.path ?: realPath(image)
+        val key = if (usb != null) Locks.DRIVE else Locks.file(path)
+        Locks.take("the disk check", key)?.let { result = it; return }
         running = true; result = ""; Live.clear()
-        Background.scope.launch {
+        val job = Background.scope.launch {
             try {
                 Background.working(ctx) { result = checkDisk(path, usb, repair) { phase = it } }
             } finally { running = false }
         }
+        job.invokeOnCompletion { Locks.free(key) }
     }
 
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
@@ -134,7 +137,9 @@ fun CheckDiskCard() {
                 }
                 OutlinedButton({ refresh++ }, enabled = !running) { Text("Refresh") }
             } else PathField(image, "Raw disk image", true) { image = it; result = "" }
-            val ready = !running && if (toUsb) drive != null else image.isNotBlank()
+            val blocked = if (running || (!toUsb && image.isBlank())) null else Locks.blocked(if (toUsb) Locks.DRIVE else Locks.file(image))
+            blocked?.let { Text(it) }
+            val ready = !running && blocked == null && if (toUsb) drive != null else image.isNotBlank()
             Button({ start(false) }, Modifier.fillMaxWidth(), enabled = ready) { Text("Scan (changes nothing)") }
             OutlinedButton({ confirm = true }, Modifier.fillMaxWidth(), enabled = ready) { Text("Repair") }
             if (running) OperationScreen("Checking disk…", listOf("Check"), 0, phase, -1f, onCancel = null)

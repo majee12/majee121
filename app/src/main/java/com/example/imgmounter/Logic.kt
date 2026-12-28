@@ -176,6 +176,7 @@ suspend fun fsOrderFor(file: String, offset: Long, fs: String): String {
  * [length] is the byte length of the range (0 = to the end of the image).
  */
 suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs: String, visible: Boolean, length: Long = 0L): Pair<Boolean, String> {
+    Locks.blocked(Locks.file(file))?.let { return false to it }
     val base = file.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_") + tag
     val root = if (visible) "/data/media/0/Mounted" else "/mnt/imgmount"
     val mp = "$root/$base"

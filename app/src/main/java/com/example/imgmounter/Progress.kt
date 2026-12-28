@@ -1,5 +1,15 @@
 package com.example.imgmounter
 
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -15,11 +25,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 
 /** Progress shared between a running job and the UI. fraction < 0 means "unknown". */
 class Prog {
+    /** Set while a quick job runs beside a long one, so it can't take over the long job's display. */
+    @Volatile var held = 0
+    /** A job running beside another may only do short work. */
+    var quickOnly = false
     var label by mutableStateOf("")
     var fraction by mutableFloatStateOf(-1f)
     /** What kind of work this is ("Extracting…"). Empty for quick jobs, which only get the small card. */
@@ -27,8 +39,10 @@ class Prog {
     val busy = mutableStateOf(false)
     var steps by mutableStateOf(listOf<String>())
     var step by mutableIntStateOf(0)
-    fun reset() { Live.clear(); label = ""; fraction = -1f; title = ""; steps = emptyList(); step = 0 }
+    fun reset() { if (!Floating.busy) Live.clear(); label = ""; fraction = -1f; title = ""; steps = emptyList(); step = 0 }
     fun begin(title: String, vararg steps: String) {
+        if ((quickOnly || held > 0) && title != "Mounting…" && title != "Unmounting…") throw java.io.IOException("Finish the running task first")
+        if (held > 0) return
         reset(); this.title = title; this.steps = steps.toList(); label = steps.firstOrNull().orEmpty()
     }
     /** Moves to step [i]. */
@@ -38,26 +52,132 @@ class Prog {
 /** The running job, shared so that any screen can say what it is doing. */
 val Operation = Prog()
 
-/** Full-screen progress: what is happening, how far along it is and which steps are left. Covers the whole app. */
+/** A running job as the floating layer sees it. */
+class FloatTask {
+    var title by mutableStateOf("")
+    var steps by mutableStateOf(listOf<String>())
+    var step by mutableIntStateOf(0)
+    var label by mutableStateOf("")
+    var fraction by mutableFloatStateOf(-1f)
+    var onCancel by mutableStateOf<(() -> Unit)?>(null)
+    var expanded by mutableStateOf(true)
+    var done by mutableStateOf(false)
+    val started = android.os.SystemClock.elapsedRealtime()
+}
+
+/** The jobs on screen. FloatingTasks() draws them above the whole app. */
+object Floating {
+    val tasks = mutableStateListOf<FloatTask>()
+    /** True while a long job runs, so a second one can't be started on top of it. */
+    val busy get() = tasks.any { !it.done }
+}
+
+/** Shows a job as a window that can be shrunk to a bubble. It stays for as long as this call is composed. */
 @Composable
 fun OperationScreen(title: String, steps: List<String>, step: Int, label: String, fraction: Float, onCancel: (() -> Unit)? = null) {
-    val cs = MaterialTheme.colorScheme
+    val task = remember { FloatTask() }
+    SideEffect {
+        task.title = title; task.steps = steps; task.step = step
+        task.label = label; task.fraction = fraction; task.onCancel = onCancel
+    }
+    DisposableEffect(task) {
+        Floating.tasks.removeAll { it.done }
+        Floating.tasks.add(task)
+        // A minimized job leaves a note behind, so it doesn't just vanish.
+        onDispose { if (task.expanded) Floating.tasks.remove(task) else task.done = true }
+    }
+}
+
+private fun clock(s: Long) = if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+
+@Composable
+fun FloatingTasks() {
+    if (Floating.tasks.isEmpty()) return
     val view = LocalView.current
-    var seconds by remember { mutableIntStateOf(0) }
+    var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+    val busy = Floating.busy
+    DisposableEffect(view, busy) { view.keepScreenOn = busy; onDispose { view.keepScreenOn = false } }
     LaunchedEffect(Unit) {
-        val start = android.os.SystemClock.elapsedRealtime()
-        while (true) {
-            kotlinx.coroutines.delay(1000)
-            seconds = ((android.os.SystemClock.elapsedRealtime() - start) / 1000).toInt()
-            Live.flush()
+        while (true) { kotlinx.coroutines.delay(1000); now = android.os.SystemClock.elapsedRealtime(); Live.flush() }
+    }
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.align(Alignment.BottomEnd).safeDrawingPadding().padding(end = 12.dp, bottom = 96.dp),
+            horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Floating.tasks.forEach { t -> key(t) { Bubble(t) } }
+        }
+        Floating.tasks.forEach { t ->
+            key(t) {
+                val shown = remember { MutableTransitionState(false) }
+                shown.targetState = t.expanded && !t.done
+                val corner = TransformOrigin(0.9f, 0.9f)
+                AnimatedVisibility(
+                    shown,
+                    enter = scaleIn(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow), 0.2f, corner) + fadeIn(),
+                    exit = scaleOut(tween(250), 0.2f, corner) + fadeOut(tween(250))
+                ) {
+                    androidx.activity.compose.BackHandler(t.expanded) { t.expanded = false }
+                    FullProgress(t, (now - t.started) / 1000)
+                }
+            }
         }
     }
-    fun clock(s: Long) = if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
-    Dialog(
-        onDismissRequest = {},
-        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false)
+}
+
+/** The minimized job: a progress ring with what it is doing. Drag to move, tap to open. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Bubble(t: FloatTask) {
+    val cs = MaterialTheme.colorScheme
+    var drag by remember { mutableStateOf(Offset.Zero) }
+    val ring by animateFloatAsState(t.fraction.coerceIn(0f, 1f), tween(600), label = "ring")
+    val pulse by rememberInfiniteTransition(label = "pulse").animateFloat(
+        1f, 1.03f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "scale"
+    )
+    AnimatedVisibility(
+        visible = !t.expanded,
+        enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
+        exit = scaleOut() + fadeOut()
     ) {
-        DisposableEffect(view) { view.keepScreenOn = true; onDispose { view.keepScreenOn = false } }
+        Surface(
+            onClick = { if (t.done) Floating.tasks.remove(t) else t.expanded = true },
+            color = if (t.done) cs.tertiaryContainer else cs.primaryContainer, shape = CircleShape, shadowElevation = 8.dp,
+            modifier = Modifier.offset { IntOffset(drag.x.roundToInt(), drag.y.roundToInt()) }
+                .graphicsLayer { if (!t.done) { scaleX = pulse; scaleY = pulse } }
+                .pointerInput(Unit) { detectDragGestures { change, amount -> change.consume(); drag += amount } }
+        ) {
+            Row(Modifier.padding(8.dp).padding(end = 14.dp).animateContentSize(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+                    if (t.done) Icon(Ic.Check, null, Modifier.size(28.dp))
+                    else {
+                        if (t.fraction >= 0f) CircularProgressIndicator(progress = { ring }, modifier = Modifier.fillMaxSize(), strokeWidth = 5.dp)
+                        else CircularProgressIndicator(Modifier.fillMaxSize(), strokeWidth = 5.dp)
+                        if (t.fraction >= 0f) Text("${(t.fraction * 100).toInt()}%", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        else Icon(Ic.Disc, null, Modifier.size(24.dp))
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.widthIn(max = 170.dp)) {
+                    Text(t.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (t.done) "Ended. See its screen" else t.label, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (!t.done && Floating.tasks.count { !it.done } == 1 && Live.speed.isNotEmpty()) Text(Live.speed, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullProgress(task: FloatTask, seconds: Long) {
+    val cs = MaterialTheme.colorScheme
+    val title = task.title
+    val steps = task.steps
+    val step = task.step
+    val label = task.label
+    val fraction = task.fraction
+    val onCancel = task.onCancel
+    val alone = Floating.tasks.count { !it.done } == 1
         Surface(Modifier.fillMaxSize(), color = cs.surface) {
             Column(
                 Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp).widthIn(max = 900.dp),
@@ -68,9 +188,10 @@ fun OperationScreen(title: String, steps: List<String>, step: Int, label: String
                         Box(contentAlignment = Alignment.Center) { Icon(Ic.Disc, null, Modifier.size(30.dp)) }
                     }
                     Spacer(Modifier.width(16.dp))
-                    Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+                    FilledTonalButton({ task.expanded = false }) { Text("Minimize") }
                 }
-                Text("Keep IMG Mounter open and don't unplug any drive.")
+                Text("You can minimize this and keep using the app. Don't unplug any drive.")
                 // This screen covers the Downloads card, so a download made for this job is paused from here.
                 Downloads.tasks.filter { !it.keep }.forEach { t ->
                     Text("Downloading " + t.title + if (t.info.isEmpty()) "" else "\n" + t.info)
@@ -84,22 +205,22 @@ fun OperationScreen(title: String, steps: List<String>, step: Int, label: String
                         if (fraction >= 0f) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text("${(fraction * 100).toInt().coerceIn(1, 100)}%", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = cs.primary)
-                                Text(Live.speed, style = MaterialTheme.typography.titleSmall)
+                                if (alone) Text(Live.speed, style = MaterialTheme.typography.titleSmall)
                             }
                             LinearProgressIndicator(progress = { fraction.coerceIn(0f, 1f) }, modifier = bar, strokeCap = StrokeCap.Round)
                         } else LinearProgressIndicator(modifier = bar, strokeCap = StrokeCap.Round)
                         Text(label.ifEmpty { "Working…" }, style = MaterialTheme.typography.titleMedium)
-                        if (Live.done > 0) Text(
+                        if (alone && Live.done > 0) Text(
                             human(Live.done) + if (Live.total > 0) " of " + human(Live.total) else " done",
                             style = MaterialTheme.typography.bodyMedium
                         )
-                        val left = if (Live.total > Live.done && Live.rate > 0) ((Live.total - Live.done) / Live.rate).toLong() else -1L
+                        val left = if (alone && Live.total > Live.done && Live.rate > 0) ((Live.total - Live.done) / Live.rate).toLong() else -1L
                         Text(
-                            "Running for " + clock(seconds.toLong()) + if (left >= 0) " · about " + clock(left) + " left" else "",
+                            "Running for " + clock(seconds) + if (left >= 0) " · about " + clock(left) + " left" else "",
                             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
                         )
                         // Newest last and in full: it is the file being worked on now.
-                        Live.lines.forEachIndexed { i, name ->
+                        if (alone) Live.lines.forEachIndexed { i, name ->
                             val current = i == Live.lines.lastIndex
                             Text(
                                 name, style = MaterialTheme.typography.bodySmall,
@@ -130,7 +251,21 @@ fun OperationScreen(title: String, steps: List<String>, step: Int, label: String
                 }
             }
         }
-    }
+}
+
+/** Keeps a screen composed, so its running job and result survive a visit to another screen. */
+@Composable
+fun Kept(active: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    var seen by remember { mutableStateOf(false) }
+    if (active) seen = true
+    if (seen) Column(
+        Modifier.layout { measurable, constraints ->
+            val p = measurable.measure(constraints)
+            // Hidden screens take no room and sit far off the side, out of reach of touches.
+            if (active) layout(p.width, p.height) { p.place(0, 0) } else layout(0, 0) { p.place(100000, 0) }
+        },
+        verticalArrangement = Arrangement.spacedBy(12.dp), content = content
+    )
 }
 
 /** Material You progress card: label, live percentage and a thick rounded bar. */

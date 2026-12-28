@@ -68,6 +68,8 @@ fun FlashScreen() {
     }
 
     fun start() {
+        val key = if (toUsb) Locks.DRIVE else Locks.file(folder.trimEnd('/') + "/" + name.trim())
+        Locks.take("the flash", key)?.let { status = it; Outcome.message = it; return }
         job = scope.launch { Background.working(ctx) {
             running = true; frac = -1f; phase = "Preparing"; status = ""; Live.clear()
             status = try {
@@ -104,6 +106,7 @@ fun FlashScreen() {
                 if (status.isNotEmpty()) Outcome.message = status
             running = false
         } }
+        job?.invokeOnCompletion { Locks.free(key) }
     }
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -118,7 +121,15 @@ fun FlashScreen() {
         }
         // Bootable ISO uses the controls below; every other mode has its own card.
         DownloadsCard()
-        if (mac) MacSetupCard() else if (repair) CheckDiskCard() else if (dmg) DmgCard() else if (efi) EfiCard() else if (ventoy) VentoyCard() else if (wtg) DirectInstallCard() else {
+        val section = when { mac -> "mac"; repair -> "repair"; dmg -> "dmg"; efi -> "efi"; ventoy -> "ventoy"; wtg -> "wtg"; else -> "iso" }
+        Kept(section == "mac") { MacSetupCard() }
+        Kept(section == "repair") { CheckDiskCard() }
+        Kept(section == "dmg") { DmgCard() }
+        Kept(section == "efi") { EfiCard() }
+        Kept(section == "ventoy") { VentoyCard() }
+        Kept(section == "wtg") { DirectInstallCard() }
+        // Also the screen Windows To Go shares with the ISO writer.
+        Kept(section == "iso") {
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -213,7 +224,7 @@ fun FlashScreen() {
         else if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium, color = if (status.startsWith("Failed")) cs.error else cs.onSurface, modifier = Modifier.padding(horizontal = 8.dp))
         Button(
             onClick = { if (toUsb) confirm = true else start() },
-            enabled = !running && source.isNotBlank() && (!toUsb || drives.isNotEmpty()) && (toUsb || name.isNotBlank()),
+            enabled = !running && Locks.blocked(if (toUsb) Locks.DRIVE else Locks.file(folder.trimEnd('/') + "/" + name.trim())) == null && source.isNotBlank() && (!toUsb || drives.isNotEmpty()) && (toUsb || name.isNotBlank()),
             modifier = Modifier.fillMaxWidth().height(56.dp).pop()
         ) { Text(if (toUsb) "Write to drive" else "Create virtual drive") }
         Text(

@@ -94,6 +94,7 @@ suspend fun createImage(
 
 /** Wipes the start of an existing image (old partition table / signatures) and formats it, keeping its size. */
 suspend fun formatExisting(file: String, fs: String, label: String): Pair<Boolean, String> {
+    Locks.blocked(Locks.file(file))?.let { return false to it }
     val (_, sz) = Root.run("wc -c < ${q(file)}")
     val bytes = sz.trim().toLongOrNull() ?: return false to "Could not read the image size"
     if (bytes < (8L shl 20)) return false to "Image is smaller than 8 MB"

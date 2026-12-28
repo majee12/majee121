@@ -54,7 +54,9 @@ fun VentoyCard() {
 
     fun targetId() = if (useImage) image else drives.getOrNull(sel)?.device?.deviceName
 
-    fun background(first: String, work: suspend (() -> Boolean) -> String) {
+    fun background(first: String, also: String? = null, work: suspend (() -> Boolean) -> String) {
+        val keys = listOfNotNull(if (useImage) Locks.file(image) else Locks.DRIVE, also).toTypedArray()
+        Locks.take("Ventoy", *keys)?.let { status = it; Outcome.message = it; return }
         job = Background.scope.launch { Background.working(ctx) {
             running = true; canCancel = true; frac = -1f; phase = first; status = ""; Live.clear()
             status = try {
@@ -64,6 +66,7 @@ fun VentoyCard() {
                 if (status.isNotEmpty()) Outcome.message = status
             running = false
         } }
+        job?.invokeOnCompletion { Locks.free(*keys) }
     }
 
     suspend fun openUsb(): UsbDisk {
@@ -88,7 +91,7 @@ fun VentoyCard() {
         try { work(disk, cancel) } finally { disk.close() }
     }
 
-    fun writeImage() = background("Preparing") { cancel ->
+    fun writeImage() = background("Preparing", Locks.DRIVE) { cancel ->
         val file = File(image)
         imageProblem(file, null, 1)?.let { throw IOException(it) }
         val disk = openUsb()
@@ -177,7 +180,9 @@ fun VentoyCard() {
     else if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium, color = if (status.startsWith("Failed")) cs.error else cs.onSurface)
 
     val on = found?.takeIf { it.first == targetId() }?.second
-    val ready = !running && if (useImage) image.isNotBlank() else drives.isNotEmpty()
+    val blocked = if (running || (useImage && image.isBlank())) null else Locks.blocked(if (useImage) Locks.file(image) else Locks.DRIVE)
+    blocked?.let { Text(it) }
+    val ready = !running && blocked == null && if (useImage) image.isNotBlank() else drives.isNotEmpty()
     OutlinedButton({ scan() }, enabled = ready, modifier = Modifier.fillMaxWidth()) { Text(if (useImage) "Check image for Ventoy" else "Check drive for Ventoy") }
     if (on != null) {
         val target = latest?.version ?: cached
@@ -186,7 +191,7 @@ fun VentoyCard() {
         }
     }
     Button({ confirm = true }, enabled = ready, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text(if (useImage) "Install Ventoy into image (erases it)" else "Install Ventoy (erases drive)") }
-    if (useImage) OutlinedButton({ confirmWrite = true }, enabled = ready && drives.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { Text("Write image to USB drive") }
+    if (useImage) OutlinedButton({ confirmWrite = true }, enabled = ready && drives.isNotEmpty() && Locks.blocked(Locks.DRIVE) == null, modifier = Modifier.fillMaxWidth()) { Text("Write image to USB drive") }
     if (confirmWrite) AlertDialog(
         onDismissRequest = { confirmWrite = false },
         title = { Text("Erase this drive?") },

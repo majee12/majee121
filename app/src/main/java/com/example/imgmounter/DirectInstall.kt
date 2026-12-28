@@ -336,6 +336,8 @@ fun DirectInstallCard() {
     fun install(target: UsbBlock?) {
         val reuse = target == null && existing
         val image = if (reuse) oldImage else folder.trimEnd('/') + "/windows.img"
+        val key = if (target != null) Locks.DRIVE else Locks.file(image)
+        Locks.take("the Windows install", key)?.let { result = it; return }
         val from = source.ifBlank { sourceDir }
         val index = edition.toIntOrNull() ?: 1
         val gb = size.toIntOrNull() ?: 0
@@ -343,13 +345,14 @@ fun DirectInstallCard() {
         val useLegacyOnly = mbr && legacyOnly
         result = ""
         Operation.reset(); Operation.busy.value = true
-        Background.scope.launch {
+        val runningJob = Background.scope.launch {
             result = try {
                 Background.working(ctx) { directInstall(ctx.cacheDir, from, index, image, gb, target, useMbr, reuse, useLegacyOnly) }
             } finally { Operation.busy.value = false }
             // Anything but the success line is a failure, however the script worded it.
             Outcome.message = if (result.startsWith("Windows applied") || Outcome.failed(result)) result else "Install failed: $result"
         }
+        runningJob.invokeOnCompletion { Locks.free(key) }
     }
     if (confirm) {
         val target = if (toUsb) drive else null
@@ -398,7 +401,7 @@ fun DirectInstallCard() {
             OutlinedTextField(edition, { edition = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text("Edition number") }, singleLine = true)
             val ready = if (toUsb) drive != null else if (existing) oldImage.isNotBlank() else (size.toIntOrNull() ?: 0) in 20..2000
             Button({ if (toUsb || existing) confirm = true else install(null) }, Modifier.fillMaxWidth(),
-                enabled = (source.isNotBlank() || sourceDir.isNotBlank()) && ready && !Operation.busy.value) {
+                enabled = (source.isNotBlank() || sourceDir.isNotBlank()) && ready && !Operation.busy.value && (!toUsb || Locks.blocked(Locks.DRIVE) == null)) {
                 Text(if (toUsb) "Install to USB drive" else if (existing) "Install into image" else "Create Windows disk")
             }
             if (result.isNotEmpty()) Text(result)

@@ -166,6 +166,14 @@ fun App(resumeTick: Int = 0) {
     fun refresh() = scope.launch { mounts = listMounts(); usb = usbStatus() ?: usb.takeIf { usbOn } }
     val prog = Operation
     fun job(block: suspend (Prog) -> String) = Background.scope.launch {
+        // Beside a running job (a mount during an extraction, say): leave that job's progress alone.
+        if (busy) {
+            prog.held++
+            val msg = try { Background.working(ctx) { block(Prog().apply { quickOnly = true }) } }
+                catch (e: java.io.IOException) { "Failed: ${e.message}" } finally { prog.held-- }
+            scope.launch { refresh(); snack.showSnackbar(Outcome.mark(msg)) }
+            return@launch
+        }
         prog.reset(); busy = true
         val msg = try { Background.working(ctx) { block(prog) } } finally { busy = false }
         // Long tasks get a window that stays until it is closed; quick ones a short message.
@@ -245,6 +253,7 @@ fun App(resumeTick: Int = 0) {
                     2 -> CreateScreen { file, bytes, fs, label, mnt, mode, src ->
                         job { p ->
                             if (mounts.any { it.file == realPath(file) }) "Unmount that image first"
+                            else if (Locks.blocked(Locks.file(file)) != null) Locks.blocked(Locks.file(file)).orEmpty()
                             else {
                                 when (mode) {
                                     1 -> p.begin("Formatting…", "Format", "Finish")
@@ -267,7 +276,7 @@ fun App(resumeTick: Int = 0) {
                             }
                         }
                     }
-                    4 -> FlashScreen()
+                    4 -> {}
                     else -> UsbScreen(usbFile, { usbFile = it }, usb, diag,
                         onStart = { ro, cd, mode ->
                             job {
@@ -284,6 +293,7 @@ fun App(resumeTick: Int = 0) {
                             cm.setPrimaryClip(android.content.ClipData.newPlainText("usb", diag))
                         })
                 }
+                Kept(tab == 4) { FlashScreen() }
             }
         }
     }
@@ -376,6 +386,7 @@ fun App(resumeTick: Int = 0) {
             }
         }
     }
+    FloatingTasks()
 }
 
 data class Clip(val items: List<String>, val move: Boolean)

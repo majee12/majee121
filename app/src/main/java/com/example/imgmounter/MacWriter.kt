@@ -479,6 +479,8 @@ fun MacWriterCard(newer: Boolean) {
             return
         }
         val usb = if (toUsb) drive ?: return else null
+        val keys = arrayOf(Locks.MAC_WORK, if (usb != null) Locks.DRIVE else Locks.file(image))
+        Locks.take("the Mac installer", *keys)?.let { result = it; return }
         running = true; writing = false; result = ""; frac = -1f; Live.clear()
         job = Background.scope.launch {
             try {
@@ -488,6 +490,7 @@ fun MacWriterCard(newer: Boolean) {
                 throw e
             } finally { running = false }
         }
+        job?.invokeOnCompletion { Locks.free(*keys) }
     }
 
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
@@ -523,7 +526,9 @@ fun MacWriterCard(newer: Boolean) {
                 }
                 OutlinedButton({ refresh++ }, enabled = !running) { Text("Refresh") }
             } else Text("Saves Download/${File(image).name}")
-            Button({ if (toUsb) confirm = true else start() }, Modifier.fillMaxWidth(), enabled = !running && missingTools.isEmpty() && (!toUsb || drive != null)) {
+            val blocked = if (running) null else Locks.blocked(Locks.MAC_WORK, if (toUsb) Locks.DRIVE else Locks.file(image))
+            blocked?.let { Text(it) }
+            Button({ if (toUsb) confirm = true else start() }, Modifier.fillMaxWidth(), enabled = !running && blocked == null && missingTools.isEmpty() && (!toUsb || drive != null)) {
                 Text("Create installer")
             }
             if (running) OperationScreen("Creating installer…", listOf("Create"), 0, phase, frac,
