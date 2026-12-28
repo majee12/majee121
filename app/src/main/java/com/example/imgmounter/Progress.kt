@@ -52,6 +52,9 @@ class Prog {
 /** The running job, shared so that any screen can say what it is doing. */
 val Operation = Prog()
 
+/** Where a job stands right now. [title] is only needed when it changes while the job runs. */
+class Now(val label: String, val fraction: Float, val title: String? = null)
+
 /** A running job as the floating layer sees it. */
 class FloatTask {
     var title by mutableStateOf("")
@@ -61,6 +64,8 @@ class FloatTask {
     var fraction by mutableFloatStateOf(-1f)
     var onCancel by mutableStateOf<(() -> Unit)?>(null)
     var expanded by mutableStateOf(true)
+    /** Reads the job's state directly, for the overlay; null once the job has ended. */
+    var live: () -> Now? = { null }
     var done by mutableStateOf(false)
     val started = android.os.SystemClock.elapsedRealtime()
 }
@@ -74,11 +79,11 @@ object Floating {
 
 /** Shows a job as a window that can be shrunk to a bubble. It stays for as long as this call is composed. */
 @Composable
-fun OperationScreen(title: String, steps: List<String>, step: Int, label: String, fraction: Float, onCancel: (() -> Unit)? = null) {
+fun OperationScreen(title: String, steps: List<String>, step: Int, label: String, fraction: Float, onCancel: (() -> Unit)? = null, live: () -> Now?) {
     val task = remember { FloatTask() }
     SideEffect {
         task.title = title; task.steps = steps; task.step = step
-        task.label = label; task.fraction = fraction; task.onCancel = onCancel
+        task.label = label; task.fraction = fraction; task.onCancel = onCancel; task.live = live
     }
     DisposableEffect(task) {
         Floating.tasks.removeAll { it.done }

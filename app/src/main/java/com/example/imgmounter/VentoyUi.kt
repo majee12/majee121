@@ -176,7 +176,7 @@ fun VentoyCard() {
             }
         }
     }
-    if (running) OperationScreen("Ventoy", listOf("Ventoy"), 0, phase, frac, onCancel = if (canCancel) ({ job?.cancel(); Unit }) else null)
+    if (running) OperationScreen("Ventoy", listOf("Ventoy"), 0, phase, frac, onCancel = if (canCancel) ({ job?.cancel(); Unit }) else null) { if (running) Now(phase, frac) else null }
     else if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium, color = if (status.startsWith("Failed")) cs.error else cs.onSurface)
 
     val on = found?.takeIf { it.first == targetId() }?.second

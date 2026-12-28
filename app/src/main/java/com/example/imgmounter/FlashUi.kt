@@ -219,7 +219,10 @@ fun FlashScreen() {
             val steps = if (unpacks) listOf("Prepare", "Extract ISO", "Write drive") else listOf("Prepare", "Write drive")
             val step = when { phase == "Preparing" -> 0; phase == "Unpacking ISO" -> 1; else -> steps.lastIndex }
             val title = when { phase == "Preparing" -> "Preparing…"; phase == "Unpacking ISO" -> "Extracting…"; else -> "Installing…" }
-            OperationScreen(title, steps, step, phase, frac, onCancel = { job?.cancel() })
+            OperationScreen(title, steps, step, phase, frac, onCancel = { job?.cancel() }) {
+                val t = when (phase) { "Preparing" -> "Preparing…"; "Unpacking ISO" -> "Extracting…"; else -> "Installing…" }
+                if (running) Now(phase, frac, t) else null
+            }
         }
         else if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium, color = if (status.startsWith("Failed")) cs.error else cs.onSurface, modifier = Modifier.padding(horizontal = 8.dp))
         Button(

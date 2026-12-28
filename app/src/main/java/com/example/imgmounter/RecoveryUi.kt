@@ -58,7 +58,7 @@ fun RecoveryCard() {
                     finally { running = false }
                 }
             }, Modifier.fillMaxWidth(), enabled = !running) { Text(if (ready) "Download again" else "Download (about 1 GB)") }
-            if (running) OperationScreen("Downloading…", listOf("Download"), 0, phase, frac, onCancel = { job?.cancel() })
+            if (running) OperationScreen("Downloading…", listOf("Download"), 0, phase, frac, onCancel = { job?.cancel() }) { if (running) Now(phase, frac) else null }
             if (result.isNotEmpty()) Text(result)
         }
     }

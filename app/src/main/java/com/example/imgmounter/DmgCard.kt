@@ -57,7 +57,7 @@ fun DmgCard() {
             Text("DMG to IMG", style = MaterialTheme.typography.titleMedium)
             PathField(source, "Apple .dmg file", true) { source = it }
             PathField(folder, "Save .img in", false) { folder = it }
-            if (running) OperationScreen("Converting…", listOf("Convert"), 0, "Writing the raw image", frac, onCancel = null)
+            if (running) OperationScreen("Converting…", listOf("Convert"), 0, "Writing the raw image", frac, onCancel = null) { if (running) Now("Writing the raw image", frac) else null }
             Button({ convert() }, Modifier.fillMaxWidth(), enabled = !running && source.endsWith(".dmg", ignoreCase = true)) { Text("Convert") }
             Text("Supports raw, zlib, bzip2, ADC and LZMA images. LZFSE and encrypted images aren't supported.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

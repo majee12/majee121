@@ -65,6 +65,9 @@ private val Dark = darkColorScheme(
 class MainActivity : ComponentActivity() {
     private val resumes = mutableIntStateOf(0)
     override fun onResume() { super.onResume(); resumes.intValue++ }
+    override fun onStart() { super.onStart(); TaskOverlay.hide() }
+    override fun onStop() { super.onStop(); if (!isChangingConfigurations) TaskOverlay.show(this) }
+    override fun onDestroy() { TaskOverlay.hide(); super.onDestroy() }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -72,6 +75,7 @@ class MainActivity : ComponentActivity() {
         Downloads.init(this)
         Prefs.load(this)
         Background.askNotifications(this)
+        Background.scope.launch { TaskOverlay.allow(applicationContext) }
         if (Prefs.keepRunning) Background.startService(this)
         setContent {
             val dark = when (Prefs.theme) { "light" -> false; "dark" -> true; else -> isSystemInDarkTheme() }
@@ -229,7 +233,7 @@ fun App(resumeTick: Int = 0) {
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (busy && prog.title.isEmpty()) ProgressCard(prog.label, prog.fraction)
-            if (busy && prog.title.isNotEmpty()) OperationScreen(prog.title, prog.steps, prog.step, prog.label, prog.fraction)
+            if (busy && prog.title.isNotEmpty()) OperationScreen(prog.title, prog.steps, prog.step, prog.label, prog.fraction) { if (busy) Now(prog.label, prog.fraction, prog.title) else null }
             if (!storageOk && !askStorage) StorageBanner { grantStorage() }
             Box(Modifier.weight(1f)) {
                 when (tab) {

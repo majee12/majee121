@@ -142,7 +142,7 @@ fun CheckDiskCard() {
             val ready = !running && blocked == null && if (toUsb) drive != null else image.isNotBlank()
             Button({ start(false) }, Modifier.fillMaxWidth(), enabled = ready) { Text("Scan (changes nothing)") }
             OutlinedButton({ confirm = true }, Modifier.fillMaxWidth(), enabled = ready) { Text("Repair") }
-            if (running) OperationScreen("Checking disk…", listOf("Check"), 0, phase, -1f, onCancel = null)
+            if (running) OperationScreen("Checking disk…", listOf("Check"), 0, phase, -1f, onCancel = null) { if (running) Now(phase, -1f) else null }
             if (result.isNotEmpty()) Text(result, style = MaterialTheme.typography.bodySmall)
         }
     }

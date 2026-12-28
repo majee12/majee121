@@ -546,7 +546,7 @@ fun MacWriterCard(newer: Boolean) {
                 Text("Create installer")
             }
             if (running) OperationScreen("Creating installer…", listOf("Create"), 0, phase, frac,
-                onCancel = if (writing) null else ({ phase = "Cancelling after this step…"; job?.cancel(); Unit }))
+                onCancel = if (writing) null else ({ phase = "Cancelling after this step…"; job?.cancel(); Unit })) { if (running) Now(phase, frac) else null }
             if (result.isNotEmpty()) Text(result)
         }
     }

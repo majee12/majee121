@@ -211,7 +211,7 @@ private fun OldMacCard() {
                 }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Verify") }
                 Text("Saved in Download/macOS-${r.version}-${r.build}", style = MaterialTheme.typography.bodySmall)
             }
-            if (busy && frac >= 0f) OperationScreen("Verifying…", listOf("Verify"), 0, file, frac, onCancel = { job?.cancel() })
+            if (busy && frac >= 0f) OperationScreen("Verifying…", listOf("Verify"), 0, file, frac, onCancel = { job?.cancel() }) { if (busy) Now(file, frac) else null }
             else if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (status.isNotEmpty()) Text(status)
         }
