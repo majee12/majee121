@@ -359,9 +359,11 @@ private suspend fun writeInstaller(
         // Runs a command and reports every second how much it has read, as the only sign of life on a huge file.
         val track = "track() { \"${'$'}@\" & P=${'$'}!; while kill -0 ${'$'}P 2>/dev/null; do sleep 1; " +
             "set -- ${'$'}(grep '^rchar' /proc/${'$'}P/io 2>/dev/null); [ -n \"${'$'}2\" ] && echo \"AT ${'$'}2\"; done; wait ${'$'}P; }"
+        // A failed run must not leave a half-written image behind. It is ours: an existing file is never reused.
+        val discard = if (usb == null) "rm -f ${q(target)}" else ":"
         val script = listOf(
             track,
-            "fail() { echo \"FAIL ${'$'}1\"; [ -n \"${'$'}e\" ] && losetup -d ${'$'}e; [ -n \"${'$'}d\" ] && losetup -d ${'$'}d; exit 1; }",
+            "fail() { echo \"FAIL ${'$'}1\"; [ -n \"${'$'}e\" ] && losetup -d ${'$'}e; [ -n \"${'$'}d\" ] && losetup -d ${'$'}d; $discard; exit 1; }",
             "echo 'STEP Preparing the target'",
             prepare,
             sourceCheck,
@@ -433,6 +435,12 @@ private suspend fun writeInstaller(
     }
 }
 
+/** Download/name.img, or name-2.img, name-3.img... so an earlier image is never overwritten. */
+private fun freeImage(name: String): String =
+    generateSequence(1) { it + 1 }
+        .map { File(downloads(), if (it == 1) "$name.img" else "$name-$it.img") }
+        .first { !it.exists() }.path
+
 @Composable
 fun MacWriterCard(newer: Boolean) {
     var chosen by remember { mutableStateOf("") }
@@ -450,7 +458,10 @@ fun MacWriterCard(newer: Boolean) {
     var job by remember { mutableStateOf<Job?>(null) }
     var writing by remember { mutableStateOf(false) }
     val legacyPicked = chosen.isNotBlank() && isLegacyInstaller(File(chosen))
-    val image = File(downloads(), if (legacyPicked) "OSX-installer.img" else if (newer) "macOS-installer.img" else "HighSierra-installer.img").path
+    val imageName = if (legacyPicked) "OSX-installer" else if (newer) "macOS-installer" else "HighSierra-installer"
+    val image = freeImage(imageName)
+    // The name in use, so the card doesn't move on to the next free one while the file is being written.
+    var saving by remember { mutableStateOf("") }
     LaunchedEffect(refresh) { drive = null; drives = usbBlocks() }
     var folders by remember { mutableStateOf<List<File>>(emptyList()) }
     var folder by remember { mutableStateOf<File?>(null) }
@@ -479,6 +490,9 @@ fun MacWriterCard(newer: Boolean) {
             return
         }
         val usb = if (toUsb) drive ?: return else null
+        // Looked up again on tap: files may have been added or deleted since the card was drawn.
+        val image = freeImage(imageName)
+        saving = image
         val keys = arrayOf(Locks.MAC_WORK, if (usb != null) Locks.DRIVE else Locks.file(image))
         Locks.take("the Mac installer", *keys)?.let { result = it; return }
         running = true; writing = false; result = ""; frac = -1f; Live.clear()
@@ -525,7 +539,7 @@ fun MacWriterCard(newer: Boolean) {
                     }
                 }
                 OutlinedButton({ refresh++ }, enabled = !running) { Text("Refresh") }
-            } else Text("Saves Download/${File(image).name}")
+            } else Text("Saves Download/${File(if (running) saving else image).name}")
             val blocked = if (running) null else Locks.blocked(Locks.MAC_WORK, if (toUsb) Locks.DRIVE else Locks.file(image))
             blocked?.let { Text(it) }
             Button({ if (toUsb) confirm = true else start() }, Modifier.fillMaxWidth(), enabled = !running && blocked == null && missingTools.isEmpty() && (!toUsb || drive != null)) {
