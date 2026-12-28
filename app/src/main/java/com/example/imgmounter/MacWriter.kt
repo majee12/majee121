@@ -339,11 +339,12 @@ private suspend fun writeInstaller(
         val copySystem = "track dd if=${q(base.path)} of=${'$'}d bs=1048576 iflag=skip_bytes,count_bytes skip=${hfs.offset} count=${hfs.size} 2>/dev/null || fail 'Could not copy BaseSystem'"
         val fillVolume = if (!twoParts) copySystem else {
             val bytes = hfsSectors * 512
-            // Room in the catalog for every file up front: hfsedit fails ("BTree inconsistent") if it has to grow it.
-            val spare = (lines.size / 3 + 2048).coerceAtMost(8192)
-            val empty = HfsPlus.build(HNode("InstallData", true), "InstallData", (bytes / 4096).toInt(), spare)
-            val first = File(work, "data-head").apply { writeBytes(empty.head) }
-            val last = File(work, "data-alt").apply { writeBytes(empty.alt) }
+            report("Laying out the installer volume")
+            // Built with all the files in it. Adding them afterwards failed with "BTree inconsistent".
+            val volume = buildInstallVolume(manifest.readLines(), (bytes / 4096).toInt(), work)
+            File(work, "copy.sh").writeText(copyScript(volume))
+            val first = File(work, "data-head").apply { writeBytes(volume.head) }
+            val last = File(work, "data-alt").apply { writeBytes(volume.alt) }
             "dd if=${q(first.path)} of=${'$'}d bs=4096 conv=notrunc 2>/dev/null || fail 'Could not format the data volume'\n" +
                 "dd if=${q(last.path)} of=${'$'}d bs=512 seek=${(bytes - 1024) / 512} conv=notrunc 2>/dev/null || fail 'Could not format the data volume'"
         }
@@ -380,7 +381,8 @@ private suspend fun writeInstaller(
             if (twoParts) "echo 'STEP Formatting the data volume'" else "echo 'STEP Copying the startup system'",
             fillVolume,
             "echo 'STEP Adding the installer files'",
-            "track ${q(tool)} ${'$'}d ${hfsSectors * 512} ${q(manifest.path)} 2>&1 || fail 'Could not add the installer files'",
+            if (twoParts) ". ${q(File(work, "copy.sh").path)}"
+            else "track ${q(tool)} ${'$'}d ${hfsSectors * 512} ${q(manifest.path)} 2>&1 || fail 'Could not add the installer files'",
             "echo 'STEP Saving everything to the drive. This can take several minutes'",
             "sync; losetup -d ${'$'}d",
             "echo OK"
@@ -389,6 +391,7 @@ private suspend fun writeInstaller(
         val sizes = lines.filter { it.startsWith("F\t") }.map { it.split('\t') }.associate { it[1] to File(disp(it[2])).length() }
         val total = sizes.values.sum().coerceAtLeast(1)
         var expected = 0L
+        var base = 0L
         // The last chance to stop. A half-written drive can't be used, so there is no Cancel from here on.
         running.ensureActive()
         onWriting()
@@ -401,11 +404,18 @@ private suspend fun writeInstaller(
                         stage.startsWith("Copying") -> hfs.size
                         else -> 0L
                     }
+                    base = 0L
                     Live.bytes(0, expected); progress(-1f); report(stage)
                     true
                 }
+                line.startsWith("BASE ") -> {
+                    base = line.removePrefix("BASE ").trim().toLongOrNull() ?: 0L
+                    Live.bytes(base, expected)
+                    if (expected > 0) progress((base.toFloat() / expected).coerceAtMost(0.99f))
+                    true
+                }
                 line.startsWith("AT ") -> {
-                    val read = line.removePrefix("AT ").trim().toLongOrNull() ?: 0L
+                    val read = base + (line.removePrefix("AT ").trim().toLongOrNull() ?: 0L)
                     Live.bytes(if (expected > 0) minOf(read, expected) else read, expected)
                     if (expected > 0) progress((read.toFloat() / expected).coerceAtMost(0.99f))
                     true

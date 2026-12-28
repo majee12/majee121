@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 import java.text.Normalizer
 
 /** A file or folder to be packed into a new HFS+ volume. */
-class HNode(val name: String, val dir: Boolean, val size: Long = 0, val mtime: Long = 0, val mode: Int = 420, val src: String = "") {
+class HNode(val name: String, val dir: Boolean, val size: Long = 0, val mtime: Long = 0, val mode: Int = 420, val src: String = "", val link: Boolean = false) {
     val kids = ArrayList<HNode>()
 }
 /** [head] = blocks 0..dataStart (volume header, bitmap, trees); [copies] = (source file, start block, size) still to be written. */
@@ -121,8 +121,18 @@ object HfsPlus {
                     d.putShort(0, 2); d.putInt(8, cid)
                     for (o in intArrayOf(12, 16, 20, 24)) d.putInt(o, m)
                     perms(d, 32, n.mode, false)
+                    d.putShort(2, 2) // has a thread record
+                    if (n.link) {
+                        d.putShort(42, (0xA000 or (n.mode and 0xFFF)).toShort())
+                        d.putInt(48, 0x736C6E6B); d.putInt(52, 0x72686170) // 'slnk', 'rhap'
+                    }
                     fork(d, 88, n.size, 0, st, bl)
                     recs.add(Rec(pid, sn, key(pid, nb), d.array()))
+                    // HFS+ requires a thread record for every file too.
+                    val t = ByteBuffer.allocate(10 + nb.size)
+                    t.putShort(0, 4); t.putInt(4, pid); t.putShort(8, (nb.size / 2).toShort())
+                    System.arraycopy(nb, 0, t.array(), 10, nb.size)
+                    recs.add(Rec(cid, "", key(cid, ByteArray(0)), t.array()))
                 }
             }
             recs.sortWith(compareBy<Rec>({ it.parent }, { it.sname }))
