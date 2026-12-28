@@ -21,12 +21,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// High Sierra and older. Big Sur and newer is kept apart, so changes to one can't break the other.
+// High Sierra to Catalina. Big Sur and newer is kept apart, so changes to one can't break the other.
 
-private const val HS_CATALOG = "https://swscan.apple.com/content/catalogs/others/" +
-    "index-10.13-10.12-10.11-10.10-10.9-mountainlion-lion-snowleopard-leopard.merged-1.sucatalog"
+private const val OLD_CATALOG = "https://swscan.apple.com/content/catalogs/others/" +
+    "index-10.15-10.14-10.13-10.12-10.11-10.10-10.9-mountainlion-lion-snowleopard-leopard.merged-1.sucatalog"
 
-/** What an offline High Sierra installer is put together from. */
+/** The releases Apple ships as separate files: name to version number. */
+private val OLD_RELEASES = listOf("High Sierra" to "10.13", "Mojave" to "10.14", "Catalina" to "10.15")
+
+/** What an offline High Sierra, Mojave or Catalina installer is put together from. */
 internal val HS_FILES = listOf(
     "InstallAssistantAuto.pkg", "InstallESDDmg.pkg", "BaseSystem.dmg", "BaseSystem.chunklist",
     "InstallInfo.plist", "AppleDiagnostics.dmg", "AppleDiagnostics.chunklist"
@@ -44,9 +47,9 @@ private fun text(url: String): String {
     return c.inputStream.bufferedReader().use { it.readText() }
 }
 
-/** The newest High Sierra in Apple's software update catalog. */
-suspend fun findHighSierra(): MacOld = withContext(Dispatchers.IO) {
-    val products = Regex("<key>\\d{3}-\\d{4,6}</key>\\s*<dict>").split(text(HS_CATALOG)).drop(1)
+/** The newest [prefix] release in Apple's software update catalog. */
+suspend fun findOldMac(name: String, prefix: String): MacOld = withContext(Dispatchers.IO) {
+    val products = Regex("<key>\\d{3}-\\d{4,6}</key>\\s*<dict>").split(text(OLD_CATALOG)).drop(1)
     val dict = Regex("<dict>((?:(?!<dict>|</dict>).)*?)</dict>", RegexOption.DOT_MATCHES_ALL)
     val found = products.filter { "/InstallESDDmg.pkg</string>" in it }.mapNotNull { p ->
         val files = dict.findAll(p).mapNotNull { m ->
@@ -62,10 +65,10 @@ suspend fun findHighSierra(): MacOld = withContext(Dispatchers.IO) {
         val dist = Regex("<key>English</key>\\s*<string>([^<]+\\.dist)").find(p)?.groupValues?.get(1) ?: return@mapNotNull null
         val info = try { text(dist) } catch (e: IOException) { return@mapNotNull null }
         fun value(key: String) = Regex("<key>$key</key>\\s*<string>([^<]+)").find(info)?.groupValues?.get(1) ?: ""
-        if (!value("VERSION").startsWith("10.13")) null else MacOld(value("VERSION"), value("BUILD"), files)
+        if (!value("VERSION").startsWith(prefix)) null else MacOld(value("VERSION"), value("BUILD"), files)
     }
     found.maxWithOrNull(compareBy<MacOld> { it.version }.thenBy { it.build.length }.thenBy { it.build })
-        ?: throw IOException("High Sierra isn't listed in Apple's catalog right now")
+        ?: throw IOException("$name isn't listed in Apple's catalog right now")
 }
 
 private fun folder(r: MacOld) =
@@ -81,13 +84,13 @@ private fun startDownloads(r: MacOld): String = try {
     else if (missing.isEmpty()) "All files are downloaded. Tap Verify."
     else if (dir.usableSpace < missing.sumOf { it.size }) "Could not start: free up ${human(missing.sumOf { it.size })} first"
     else {
-        missing.forEach { Downloads.add(it.url, File(dir, it.name), "High Sierra: ${it.name}", it.size) }
+        missing.forEach { Downloads.add(it.url, File(dir, it.name), "macOS ${r.version}: ${it.name}", it.size) }
         "Downloading ${missing.size} files. When they finish, tap Verify."
     }
 } catch (e: Exception) { "Could not start the download: ${e.message}" }
 
 /** Checks a .dmg against Apple's chunklist: a SHA-256 for every piece of the file. */
-private fun matchesChunklist(dmg: File, list: File, read: (Long) -> Unit): Boolean {
+internal fun matchesChunklist(dmg: File, list: File, read: (Long) -> Unit): Boolean {
     val bytes = list.readBytes()
     if (bytes.size < 36 || String(bytes, 0, 4, Charsets.US_ASCII) != "CNKL") return false
     val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -136,7 +139,7 @@ private suspend fun verify(r: MacOld, progress: (Float, String) -> Unit): String
         }
         if (!ok) { file.delete(); return@withContext "Failed: ${f.name} is damaged and was deleted. Tap Download again" }
     }
-    "High Sierra files verified"
+    "macOS ${r.version} files verified. The installer can now be created offline."
 }
 
 @Composable
@@ -146,21 +149,23 @@ fun MacSetupCard() {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("macOS installer", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PopChip(!newer, { newer = false }, { Text("High Sierra & older") })
+                PopChip(!newer, { newer = false }, { Text("Catalina & older") })
                 PopChip(newer, { newer = true }, { Text("Big Sur & newer") })
             }
             Text(
                 if (newer) "Download InstallAssistant.pkg, then choose it below to create the installer. Intel Macs only; experimental."
-                else "Step 1 of the High Sierra installer: get and check Apple's files. Then create the installer below, with no internet needed.",
+                else "Get the files once (High Sierra, Mojave or Catalina), then create the installer below with no internet. " +
+                    "For Sierra and older, choose Apple's InstallOS.dmg or InstallMacOSX.dmg.",
                 style = MaterialTheme.typography.bodySmall
             )
         }
     }
-    if (newer) { MacInstallerCard(); MacWriterCard(newer = true) } else HighSierraCard()
+    if (newer) { MacInstallerCard(); MacWriterCard(newer = true) } else OldMacCard()
 }
 
 @Composable
-private fun HighSierraCard() {
+private fun OldMacCard() {
+    var pick by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     var release by remember { mutableStateOf<MacOld?>(null) }
     var status by remember { mutableStateOf("") }
@@ -171,7 +176,7 @@ private fun HighSierraCard() {
     fun find() {
         busy = true; status = ""
         scope.launch {
-            try { release = findHighSierra() }
+            try { release = findOldMac(OLD_RELEASES[pick].first, OLD_RELEASES[pick].second) }
             catch (e: Exception) { status = "Could not load Apple's catalog: ${e.message}" }
             finally { busy = false }
         }
@@ -179,9 +184,14 @@ private fun HighSierraCard() {
 
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button({ find() }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Find High Sierra") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OLD_RELEASES.forEachIndexed { i, r ->
+                    PopChip(pick == i, { if (!busy) { pick = i; release = null; status = "" } }, { Text(r.first) })
+                }
+            }
+            Button({ find() }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Find ${OLD_RELEASES[pick].first}") }
             release?.let { r ->
-                Text("macOS High Sierra ${r.version} (${r.build}) · ${human(r.size)}")
+                Text("macOS ${r.version} (${r.build}) · ${human(r.size)}")
                 Button({ status = startDownloads(r) }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Download") }
                 OutlinedButton({
                     busy = true; status = ""; frac = 0f; Live.clear()

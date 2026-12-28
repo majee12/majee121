@@ -100,7 +100,7 @@ fun MacInstallerCard() {
                     Text("macOS ${r.version} (${r.build})\n${r.date}  ${human(r.size)}")
                 }
             }
-            Text("Full installers for macOS 11 and later, from Apple. Opening the .pkg and making a bootable installer needs a Mac.",
+            Text("Full installers for macOS 11 and later, from Apple. Once downloaded, the installer below is created with no internet.",
                 style = MaterialTheme.typography.bodySmall)
         }
     }

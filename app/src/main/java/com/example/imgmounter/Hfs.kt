@@ -106,7 +106,7 @@ object HfsPlus {
                 val m = mac(if (n.mtime > 0) n.mtime else nowSec)
                 if (n.dir) {
                     val d = ByteBuffer.allocate(88)
-                    d.putShort(0, 1); d.putShort(2, 2); d.putInt(4, n.kids.size); d.putInt(8, cid)
+                    d.putShort(0, 1); d.putInt(4, n.kids.size); d.putInt(8, cid)
                     for (o in intArrayOf(12, 16, 20, 24)) d.putInt(o, m)
                     perms(d, 32, if (cid == 2) (n.mode or 493) else n.mode, true)
                     recs.add(Rec(pid, sn, key(pid, nb), d.array()))

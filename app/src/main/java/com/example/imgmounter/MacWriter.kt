@@ -19,13 +19,42 @@ import kotlinx.coroutines.withContext
 
 private val APP_NAME = Regex("Install [^/]+\\.app")
 private const val GPT_HFS = "48465300-0000-11AA-AA11-00306543ECAC"
+private const val GPT_APFS = "7C3457EF-0000-11AA-AA11-00306543ECAC"
+
+/** Run in the Mac's startup system: copies the installer to the chosen disk and opens it. */
+private val START_SCRIPT = """
+    #!/bin/bash
+    cd "@(dirname "@0")" || exit 1
+    # Apple's installers refuse to run when the Mac's clock has been reset.
+    if [ "@(date +%Y)" -lt 2020 ]; then
+        echo "The Mac's clock is wrong: @(date)"
+        echo "Set it with: date MMDDhhmmYYYY (month, day, hour, minute, year), then run this again."
+        exit 1
+    fi
+    for APP in "Install "*.app; do break; done
+    [ -d "@APP" ] || { echo "No installer app found next to this script"; exit 1; }
+    ls /Volumes
+    read -r -p "Type the name of the disk to install macOS on: " NAME
+    TARGET="/Volumes/@NAME"
+    [ -n "@NAME" ] && [ -d "@TARGET" ] && [ "@NAME" != InstallData ] || { echo "No such disk"; exit 1; }
+    DEST="@TARGET/macOS-Installer"
+    echo "Copying @APP. This takes a while."
+    mkdir -p "@DEST" && cp -R "@APP" "@DEST/" || { echo "Copy failed: is the disk big enough?"; exit 1; }
+    for RUN in "@DEST/@APP/Contents/MacOS/"Install*; do break; done
+    echo "Opening the installer. Leave Terminal open."
+    "@RUN"
+""".trimIndent().replace("@", "$") + "\n"
 
 private fun downloads() = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
 
-/** A finished download folder, found on the phone so that no internet is needed. */
-private fun sourceFolder(): File? = downloads().listFiles()?.filter { d ->
-    d.name.startsWith("macOS-10.13") && HS_FILES.all { File(d, it).isFile && !File(d, "$it.aria2").exists() && !File(d, "$it.seq").exists() }
-}?.maxByOrNull { it.name }
+/** Finished download folders, found on the phone so that no internet is needed. Newest first. */
+private fun sourceFolders(): List<File> = downloads().listFiles().orEmpty().filter { d ->
+    d.name.matches(Regex("macOS-10\\.1[345].*")) && HS_FILES.all { File(d, it).isFile && !File(d, "$it.aria2").exists() && !File(d, "$it.seq").exists() }
+}.sortedByDescending { it.name }
+
+/** Checks, with no internet, the downloaded files that Apple gives a checksum list for. Returns the damaged one. */
+private fun damaged(dir: File): String? = listOf("BaseSystem", "AppleDiagnostics").map { "$it.dmg" to "$it.chunklist" }
+    .firstOrNull { (dmg, list) -> !matchesChunklist(File(dir, dmg), File(dir, list)) {} }?.first
 
 /** Reads an "odc" cpio archive, saving the installer app's files and listing them for hfsedit. */
 private fun unpackApp(cpio: File, into: File, lines: MutableList<String>): String? {
@@ -83,7 +112,7 @@ private fun patchInfo(text: String): String {
 }
 
 private suspend fun writeInstaller(
-    libDir: String, src: File?, picked: File?, usb: UsbBlock?, image: String, step: (String) -> Unit
+    libDir: String, src: File?, picked: File?, appDir: File?, usb: UsbBlock?, image: String, step: (String) -> Unit, progress: (Float) -> Unit
 ): String = withContext(Dispatchers.IO) {
     val tool = "$libDir/libhfsedit.so"
     if (!File(tool).exists()) return@withContext "Failed: this build has no HFS+ writer. Check the hfsedit log in the GitHub build"
@@ -92,7 +121,13 @@ private suspend fun writeInstaller(
         work.deleteRecursively()
         if (!work.mkdirs()) return@withContext "Failed: could not create ${work.path}"
         val isPkgFile = picked != null && isPkg(picked.path)
-        val need = if (isPkgFile) picked!!.length() * 3 + (5L shl 30) else 9L shl 30
+        // Sierra and older: the input is InstallESD.dmg or Apple's download that wraps it.
+        val esdInApp = appDir?.let { File(it, "Contents/SharedSupport") }
+            ?.takeIf { !File(it, "SharedSupport.dmg").isFile && !File(it, "BaseSystem.dmg").isFile }
+            ?.let { File(it, "InstallESD.dmg") }
+        val legacy = esdInApp ?: picked?.takeIf { isLegacyInstaller(it) }
+        val need = if (legacy != null) legacy.length() * 3 + (3L shl 30)
+            else if (isPkgFile) picked!!.length() * 3 + (5L shl 30) else 9L shl 30
         if (work.usableSpace < need) return@withContext "Failed: free at least ${human(need)} on the phone first"
 
         val sevenZip = "$libDir/lib7zz.so"
@@ -100,6 +135,8 @@ private suspend fun writeInstaller(
         var app: String? = null
         var shared = emptyList<Pair<String, File>>()
         val baseDmg: File
+        var appBytes = 0L
+        var removals = emptyList<String>()
 
         /** Unpacks the installer app from the package's Payload. */
         suspend fun unpackPackage(file: File): File? {
@@ -124,8 +161,29 @@ private suspend fun writeInstaller(
                 ?: throw IOException("$pattern wasn't found in ${archive.name} (code $code) ${out.takeLast(200)}")
         }
 
-        if (picked == null) {
+        if (legacy != null) {
+            val source = legacySource(sevenZip, legacy, work, step)
+            baseDmg = source.baseDmg
+            removals = source.removals
+            found.addAll(source.lines)
+            appBytes = source.bytes
+        } else if (appDir != null) {
+            step("Reading the installer app")
+            val files = scanMacApp(appDir)
+            app = files.name
+            found.addAll(files.lines)
+            appBytes = files.bytes
+            val inside = File(appDir, files.support)
+            val support = File(inside, "SharedSupport.dmg")
+            baseDmg = if (support.isFile) {
+                step("Finding the startup system inside SharedSupport.dmg")
+                val zip = take(support, "*.zip", "zip")
+                take(zip, "BaseSystem.dmg", "basesystem").also { zip.delete() }
+            } else File(inside, "BaseSystem.dmg")
+        } else if (picked == null) {
             val dir = src ?: return@withContext "Failed: choose a .pkg or .dmg file first"
+            step("Checking the downloaded files")
+            damaged(dir)?.let { return@withContext "Failed: $it is damaged. Download it again. Nothing was erased" }
             step("Unpacking the installer app")
             unpackPackage(File(dir, "InstallAssistantAuto.pkg"))
             val info = File(work, "InstallInfo.plist").apply { writeText(patchInfo(File(dir, "InstallInfo.plist").readText())) }
@@ -158,10 +216,14 @@ private suspend fun writeInstaller(
                 try { udifConvert(raf, parseUdif(raf), sink, { false }) {}; sink.finish() } finally { sink.close() }
             } else baseDmg.copyTo(base)
         }
+        // Big Sur and newer: Apple's startup system is copied untouched to its own partition, because it may be APFS.
+        // The installer app goes on a second volume and is started from the startup system.
+        val twoParts = legacy == null && (isPkgFile || appDir?.let { File(it, "Contents/SharedSupport/SharedSupport.dmg").isFile } == true)
+        val usable = if (twoParts) setOf("hfsplus", "apfs") else setOf("hfsplus")
         val parts = parsePartitions(base.path)
-        val hfs = parts.firstOrNull { it.fs == "hfsplus" }
-            ?: Part("Whole disk", 0, base.length(), detectFs(base.path, 0)).takeIf { parts.isEmpty() && it.fs == "hfsplus" }
-            ?: return@withContext "Failed: ${baseDmg.name} has no HFS+ volume (it may be APFS, which this can't write yet)"
+        val hfs = parts.firstOrNull { it.fs in usable }
+            ?: Part("Whole disk", 0, base.length(), detectFs(base.path, 0)).takeIf { parts.isEmpty() && it.fs in usable }
+            ?: return@withContext "Failed: ${baseDmg.name} has no startup volume this can use"
 
         val top = "/$app/Contents/SharedSupport"
         // Parent folders first, each listed once.
@@ -173,47 +235,92 @@ private suspend fun writeInstaller(
         found.forEach { parents(it.split('\t')[1]) }
         if (app != null) parents("$top/x")
         found.filter { it.startsWith("D\t") }.forEach { dirs[it.split('\t')[1]] = it }
-        val lines = dirs.entries.sortedBy { it.key.count { c -> c == '/' } }.map { it.value } +
+        val lines = removals + dirs.entries.sortedBy { it.key.count { c -> c == '/' } }.map { it.value } +
             found.filterNot { it.startsWith("D\t") } +
             shared.map { (name, f) -> "F\t$top/$name\t${realPath(f.path)}\t420" }
         val manifest = File(work, "manifest").apply { writeText(lines.joinToString("\n", postfix = "\n")) }
 
-        // Layout: GPT, a 200 MB EFI partition, then the installer volume.
+        // Every installer with an app can be opened from Terminal, so installing never depends on a download.
+        if (app != null) {
+            val start = File(work, "start.command").apply { writeText(START_SCRIPT) }
+            manifest.appendText("F\t/start.command\t${realPath(start.path)}\t493\n")
+        }
+
+        // Layout: GPT, a 200 MB EFI partition, then the installer volume (after Apple's startup system, if separate).
         val espStart = 2048L
         val espSectors = 409600L
-        val hfsStart = espStart + espSectors
-        val wanted = (hfs.size + shared.sumOf { it.second.length() } + (1L shl 30)) / 512 / 2048 * 2048
+        val sysStart = espStart + espSectors
+        val sysSectors = if (twoParts) (hfs.size + 1048575) / 1048576 * 2048 else 0L
+        val hfsStart = sysStart + sysSectors
+        val content = appBytes + shared.sumOf { it.second.length() } + if (twoParts) 0L else hfs.size
+        val wanted = (content + (1L shl 30)) / 512 / 2048 * 2048
         val disk = usb?.sectors ?: (hfsStart + wanted + 2048)
         val hfsSectors = (disk - 34 - hfsStart) / 2048 * 2048
-        if (hfsSectors < wanted) return@withContext "Failed: the drive is too small. Use 16 GB or more"
+        if (hfsSectors < wanted) return@withContext "Failed: the drive is too small. Use ${if (twoParts) "32" else "16"} GB or more"
         if (usb == null && File(image).exists()) return@withContext "Failed: $image already exists. Choose another name"
-        val (head, tail) = gptLayoutN(
-            listOf(GptPart(GPT_ESP, espStart, espSectors, "EFI"), GptPart(GPT_HFS, hfsStart, hfsSectors, "Install macOS")), disk
-        )
+        val layout = mutableListOf(GptPart(GPT_ESP, espStart, espSectors, "EFI"))
+        if (twoParts) layout.add(GptPart(if (hfs.fs == "apfs") GPT_APFS else GPT_HFS, sysStart, sysSectors, "macOS Base System"))
+        layout.add(GptPart(GPT_HFS, hfsStart, hfsSectors, if (twoParts) "InstallData" else "Install macOS"))
+        val (head, tail) = gptLayoutN(layout, disk)
         val headFile = File(work, "head").apply { writeBytes(head) }
         val tailFile = File(work, "tail").apply { writeBytes(tail) }
 
         val target = usb?.path ?: realPath(image)
+        // The volume that receives the installer: a new empty one, or the copy of Apple's startup system.
+        val copySystem = "dd if=${q(base.path)} of=${'$'}d bs=1048576 iflag=skip_bytes,count_bytes skip=${hfs.offset} count=${hfs.size} 2>/dev/null || fail 'Could not copy BaseSystem'"
+        val fillVolume = if (!twoParts) copySystem else {
+            val bytes = hfsSectors * 512
+            val empty = HfsPlus.build(HNode("InstallData", true), "InstallData", (bytes / 4096).toInt())
+            val first = File(work, "data-head").apply { writeBytes(empty.head) }
+            val last = File(work, "data-alt").apply { writeBytes(empty.alt) }
+            "dd if=${q(first.path)} of=${'$'}d bs=4096 conv=notrunc 2>/dev/null || fail 'Could not format the data volume'\n" +
+                "dd if=${q(last.path)} of=${'$'}d bs=512 seek=${(bytes - 1024) / 512} conv=notrunc 2>/dev/null || fail 'Could not format the data volume'"
+        }
+        val systemCopy = if (!twoParts) ":" else
+            "d=${'$'}(losetup -f); losetup -o ${sysStart * 512} -S ${sysSectors * 512} ${'$'}d ${q(target)} || fail 'No loop device'\n" +
+                copySystem + "\nsync; losetup -d ${'$'}d; d="
+
         if (usb != null) releaseTarget(usb.path, usb)?.let { return@withContext "Failed: $it" }
         step("Writing the installer. This takes a long time; don't unplug anything.")
         val prepare = if (usb == null) "truncate -s ${disk * 512} ${q(target)} || fail 'Could not create the image (FAT32 storage cannot hold it)'"
         else "[ \"$(cat /sys/block/${usb.name}/queue/logical_block_size)\" = 512 ] || fail '4K-sector drives are not supported'"
-        val script = """
-            fail() { echo "FAIL $1"; [ -n "${'$'}e" ] && losetup -d ${'$'}e; [ -n "${'$'}d" ] && losetup -d ${'$'}d; exit 1; }
-            $prepare
-            dd if=${q(headFile.path)} of=${q(target)} bs=512 conv=notrunc 2>/dev/null || fail 'Could not write the partition table'
-            dd if=${q(tailFile.path)} of=${q(target)} bs=512 seek=${disk - 33} conv=notrunc 2>/dev/null || fail 'Could not write the backup table'
-            e=${'$'}(losetup -f); losetup -o ${espStart * 512} -S ${espSectors * 512} ${'$'}e ${q(target)} || fail 'No loop device'
-            newfs_msdos -F 32 -L EFI ${'$'}e >/dev/null 2>&1
-            losetup -d ${'$'}e; e=
-            d=${'$'}(losetup -f); losetup -o ${hfsStart * 512} -S ${hfsSectors * 512} ${'$'}d ${q(target)} || fail 'No loop device'
-            dd if=${q(base.path)} of=${'$'}d bs=1048576 iflag=skip_bytes,count_bytes skip=${hfs.offset} count=${hfs.size} 2>/dev/null || fail 'Could not copy BaseSystem'
-            ${q(tool)} ${'$'}d ${hfsSectors * 512} ${q(manifest.path)} 2>&1 || fail 'Could not add the installer files'
-            sync; losetup -d ${'$'}d
-            echo OK
-        """.trimIndent()
-        val (code, out) = Root.run(ns(script))
-        if (code == 0 && out.lines().any { it == "OK" })
+        val sourceCheck = appDir?.let { "[ -f ${q(realPath(File(it, "Contents/Info.plist").path))} ] || fail 'The installer app is missing or is on the drive being erased'" } ?: ":"
+        val script = listOf(
+            "fail() { echo \"FAIL ${'$'}1\"; [ -n \"${'$'}e\" ] && losetup -d ${'$'}e; [ -n \"${'$'}d\" ] && losetup -d ${'$'}d; exit 1; }",
+            prepare,
+            sourceCheck,
+            "dd if=${q(headFile.path)} of=${q(target)} bs=512 conv=notrunc 2>/dev/null || fail 'Could not write the partition table'",
+            "dd if=${q(tailFile.path)} of=${q(target)} bs=512 seek=${disk - 33} conv=notrunc 2>/dev/null || fail 'Could not write the backup table'",
+            "e=${'$'}(losetup -f); losetup -o ${espStart * 512} -S ${espSectors * 512} ${'$'}e ${q(target)} || fail 'No loop device'",
+            "newfs_msdos -F 32 -L EFI ${'$'}e >/dev/null 2>&1",
+            "losetup -d ${'$'}e; e=",
+            systemCopy,
+            "d=${'$'}(losetup -f); losetup -o ${hfsStart * 512} -S ${hfsSectors * 512} ${'$'}d ${q(target)} || fail 'No loop device'",
+            fillVolume,
+            "${q(tool)} ${'$'}d ${hfsSectors * 512} ${q(manifest.path)} 2>&1 || fail 'Could not add the installer files'",
+            "sync; losetup -d ${'$'}d",
+            "echo OK"
+        ).joinToString("\n")
+        // Progress by bytes: hfsedit names each file as it starts it.
+        val sizes = lines.filter { it.startsWith("F\t") }.map { it.split('\t') }.associate { it[1] to File(disp(it[2])).length() }
+        val total = sizes.values.sum().coerceAtLeast(1)
+        var added = 0L
+        val (code, out) = Root.stream(ns(script)) { line ->
+            val size = if (line.startsWith("adding ")) sizes[line.removePrefix("adding ")] else null
+            if (size != null) {
+                progress(added.toFloat() / total)
+                added += size
+                step("Adding " + line.substringAfterLast('/'))
+            }
+            size != null
+        }
+        if (code == 0 && out.lines().any { it == "OK" } && twoParts)
+            "Installer written to ${usb?.title ?: image}. Hold Option while the Mac starts and pick macOS Base System. " +
+                "Prepare the target disk in Disk Utility, then open Utilities > Terminal and run:\nbash /Volumes/InstallData/start.command"
+        else if (code == 0 && out.lines().any { it == "OK" } && app != null)
+            "Installer written to ${usb?.title ?: image}. Hold Option while the Mac starts and pick it. To install with no internet, " +
+                "don't use Reinstall macOS: open Utilities > Terminal and run:\nbash /start.command"
+        else if (code == 0 && out.lines().any { it == "OK" })
             "Installer written to ${usb?.title ?: image}. Hold Option while the Mac starts and pick the installer."
         else "Failed:\n" + out.lines().takeLast(6).joinToString("\n")
     } catch (e: Exception) {
@@ -226,6 +333,7 @@ private suspend fun writeInstaller(
 @Composable
 fun MacWriterCard(newer: Boolean) {
     var chosen by remember { mutableStateOf("") }
+    var appPath by remember { mutableStateOf("") }
     val ctx = LocalContext.current
     var toUsb by remember { mutableStateOf(true) }
     var drives by remember { mutableStateOf<List<UsbBlock>>(emptyList()) }
@@ -234,29 +342,42 @@ fun MacWriterCard(newer: Boolean) {
     var running by remember { mutableStateOf(false) }
     var phase by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
+    var frac by remember { mutableFloatStateOf(-1f) }
     var confirm by remember { mutableStateOf(false) }
-    val image = File(downloads(), if (newer) "macOS-installer.img" else "HighSierra-installer.img").path
+    val legacyPicked = chosen.isNotBlank() && isLegacyInstaller(File(chosen))
+    val image = File(downloads(), if (legacyPicked) "OSX-installer.img" else if (newer) "macOS-installer.img" else "HighSierra-installer.img").path
     LaunchedEffect(refresh) { drive = null; drives = usbBlocks() }
+    var folders by remember { mutableStateOf<List<File>>(emptyList()) }
+    var folder by remember { mutableStateOf<File?>(null) }
+    LaunchedEffect(newer, refresh) {
+        if (!newer) { folders = withContext(Dispatchers.IO) { sourceFolders() }; if (folder !in folders) folder = folders.firstOrNull() }
+    }
+    val missingTools = listOf("libhfsedit.so" to "HFS+ writer", "lib7zz.so" to "7-Zip")
+        .filterNot { File(ctx.applicationInfo.nativeLibraryDir, it.first).exists() }.map { it.second }
     // Installers already on the phone, wherever they were saved (packages over 1 GB, up to 4 folders deep).
     var onPhone by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(newer, refresh) {
-        if (newer) onPhone = Root.run(ns("find /sdcard/ -maxdepth 4 -iname '*.pkg' -size +1048576k 2>/dev/null"))
+        val names = if (newer) "-iname 'InstallAssistant*.pkg'"
+            else "\\( -iname InstallESD.dmg -o -iname InstallOS.dmg -o -iname InstallMacOSX.dmg -o -iname 'Install *.app' \\)"
+        onPhone = Root.run(ns("find /sdcard/ -maxdepth 4 $names 2>/dev/null"))
             .second.lines().filter { it.startsWith("/") }.map { it.replace("//", "/") }
     }
 
     fun start() {
+        val appDir = appPath.takeIf { it.isNotBlank() }?.let { File(it) }
+        appDir?.let { dir -> macAppProblem(dir)?.let { result = it; return } }
         val picked = chosen.takeIf { it.isNotBlank() }?.let { File(it) }
         if (picked != null && !isPkg(chosen) && !isDmg(chosen)) { result = "Choose a .pkg or .dmg file"; return }
-        val src = if (picked == null && !newer) sourceFolder() else null
-        if (picked == null && src == null) {
-            result = if (newer) "Choose InstallAssistant.pkg or a .dmg first" else "Download all the High Sierra files first, or choose a .dmg"
+        val src = if (appDir == null && picked == null && !newer) folder else null
+        if (appDir == null && picked == null && src == null) {
+            result = if (newer) "Choose an Install macOS app, InstallAssistant.pkg or a .dmg first" else "Download all the files first, or choose an app or .dmg"
             return
         }
         val usb = if (toUsb) drive ?: return else null
-        running = true; result = ""; Live.clear()
+        running = true; result = ""; frac = -1f; Live.clear()
         Background.scope.launch {
             try {
-                Background.working(ctx) { result = writeInstaller(ctx.applicationInfo.nativeLibraryDir, src, picked, usb, image) { phase = it } }
+                Background.working(ctx) { result = writeInstaller(ctx.applicationInfo.nativeLibraryDir, src, picked, appDir, usb, image, { phase = it }) { frac = it } }
             } finally { running = false }
         }
     }
@@ -264,17 +385,28 @@ fun MacWriterCard(newer: Boolean) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Offline installer (experimental)", style = MaterialTheme.typography.titleMedium)
-            PathField(chosen, if (newer) "InstallAssistant.pkg or .dmg" else "Own .dmg (blank uses the downloads)", true, setOf("pkg", "dmg")) { chosen = it; result = "" }
-            if (chosen.isBlank()) onPhone.forEach { p ->
-                OutlinedButton({ chosen = p; result = "" }, Modifier.fillMaxWidth(), enabled = !running) { Text("Use ${p.substringAfterLast('/')}") }
+            PathField(chosen, if (newer) "InstallAssistant.pkg or .dmg" else "Own .dmg or .pkg (blank uses the downloads)", true, setOf("pkg", "dmg")) { chosen = it; appPath = ""; result = "" }
+            PathField(appPath, "Or an Install macOS .app folder", false) { appPath = it; chosen = ""; result = "" }
+            if (appPath.isNotBlank() && !running) TextButton({ appPath = "" }) { Text("Clear app") }
+            if (chosen.isBlank() && appPath.isBlank()) {
+                if (!newer) folders.forEach { d ->
+                    PopChip(folder == d, { folder = d }, { Text("Downloaded ${d.name}") })
+                }
+                onPhone.forEach { p ->
+                    OutlinedButton({
+                        if (p.endsWith(".app", true)) { appPath = p; chosen = "" } else { chosen = p; appPath = "" }
+                        result = ""
+                    }, Modifier.fillMaxWidth(), enabled = !running) { Text("Use ${p.substringAfterLast('/')}") }
+                }
             }
+            if (missingTools.isNotEmpty()) Text("This build is missing: ${missingTools.joinToString()}. Check the GitHub build log.", color = MaterialTheme.colorScheme.error)
             if (chosen.isNotBlank() && !running) TextButton({ chosen = "" }) { Text("Clear file") }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PopChip(toUsb, { toUsb = true }, { Text("USB drive") })
                 PopChip(!toUsb, { toUsb = false }, { Text(".img file") })
             }
             if (toUsb) {
-                if (drives.isEmpty()) Text("No USB drive found. Connect one of 16 GB or more.")
+                if (drives.isEmpty()) Text("No USB drive found. Connect one of 16 GB or more (32 GB for Big Sur and newer).")
                 drives.forEach { d ->
                     Row(Modifier.fillMaxWidth().clickable(enabled = !running) { drive = d }, verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(drive == d, { drive = d }, enabled = !running)
@@ -283,10 +415,10 @@ fun MacWriterCard(newer: Boolean) {
                 }
                 OutlinedButton({ refresh++ }, enabled = !running) { Text("Refresh") }
             } else Text("Saves Download/${File(image).name}")
-            Button({ if (toUsb) confirm = true else start() }, Modifier.fillMaxWidth(), enabled = !running && (!toUsb || drive != null)) {
+            Button({ if (toUsb) confirm = true else start() }, Modifier.fillMaxWidth(), enabled = !running && missingTools.isEmpty() && (!toUsb || drive != null)) {
                 Text("Create installer")
             }
-            if (running) OperationScreen("Creating installer…", listOf("Create"), 0, phase, -1f, onCancel = null)
+            if (running) OperationScreen("Creating installer…", listOf("Create"), 0, phase, frac, onCancel = null)
             if (result.isNotEmpty()) Text(result)
         }
     }

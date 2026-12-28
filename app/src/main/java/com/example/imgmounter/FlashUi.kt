@@ -217,7 +217,7 @@ fun FlashScreen() {
             modifier = Modifier.fillMaxWidth().height(56.dp).pop()
         ) { Text(if (toUsb) "Write to drive" else "Create virtual drive") }
         Text(
-            "Windows To Go applies Windows on the PC at first boot because DISM and bcdboot only run on Windows. macOS .app installer bundles need Apple’s createinstallmedia, which only runs on a Mac.",
+            "Windows To Go applies Windows on the PC at first boot because DISM and bcdboot only run on Windows. For a macOS .app installer, use the macOS installer tab.",
             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp)
         )
         }
