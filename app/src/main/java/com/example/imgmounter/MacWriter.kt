@@ -391,7 +391,7 @@ private suspend fun writeInstaller(
         val sizes = lines.filter { it.startsWith("F\t") }.map { it.split('\t') }.associate { it[1] to File(disp(it[2])).length() }
         val total = sizes.values.sum().coerceAtLeast(1)
         var expected = 0L
-        var base = 0L
+        var copiedBefore = 0L
         // The last chance to stop. A half-written drive can't be used, so there is no Cancel from here on.
         running.ensureActive()
         onWriting()
@@ -404,18 +404,18 @@ private suspend fun writeInstaller(
                         stage.startsWith("Copying") -> hfs.size
                         else -> 0L
                     }
-                    base = 0L
+                    copiedBefore = 0L
                     Live.bytes(0, expected); progress(-1f); report(stage)
                     true
                 }
                 line.startsWith("BASE ") -> {
-                    base = line.removePrefix("BASE ").trim().toLongOrNull() ?: 0L
-                    Live.bytes(base, expected)
-                    if (expected > 0) progress((base.toFloat() / expected).coerceAtMost(0.99f))
+                    copiedBefore = line.removePrefix("BASE ").trim().toLongOrNull() ?: 0L
+                    Live.bytes(copiedBefore, expected)
+                    if (expected > 0) progress((copiedBefore.toFloat() / expected).coerceAtMost(0.99f))
                     true
                 }
                 line.startsWith("AT ") -> {
-                    val read = base + (line.removePrefix("AT ").trim().toLongOrNull() ?: 0L)
+                    val read = copiedBefore + (line.removePrefix("AT ").trim().toLongOrNull() ?: 0L)
                     Live.bytes(if (expected > 0) minOf(read, expected) else read, expected)
                     if (expected > 0) progress((read.toFloat() / expected).coerceAtMost(0.99f))
                     true
