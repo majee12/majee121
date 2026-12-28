@@ -4,12 +4,12 @@ import java.io.File
 import java.io.IOException
 
 /**
- * Builds the installer's data volume complete, with every file already in its catalog, so nothing has to
+ * Builds the installer volume complete, with every file already in its catalog, so nothing has to
  * grow the catalog afterwards. [manifest] uses hfsedit's lines: D path mode | F path source mode | L path target.
  * [blocks] is the volume size in 4 KiB blocks. Symlink targets are stored as small files under [work].
  */
-fun buildInstallVolume(manifest: List<String>, blocks: Int, work: File): HfsImage {
-    val root = HNode("InstallData", true)
+fun buildInstallVolume(manifest: List<String>, blocks: Int, work: File, label: String): HfsImage {
+    val root = HNode(label, true)
     val folders = HashMap<String, HNode>().apply { put("", root) }
     fun folder(path: String): HNode = folders[path] ?: HNode(path.substringAfterLast('/'), true, 0, 0, 493).also {
         folder(path.substringBeforeLast('/')).kids.add(it)
@@ -42,7 +42,7 @@ fun buildInstallVolume(manifest: List<String>, blocks: Int, work: File): HfsImag
             }
         }
     }
-    return HfsPlus.build(root, "InstallData", blocks)
+    return HfsPlus.build(root, label, blocks, bless = true)
 }
 
 /**

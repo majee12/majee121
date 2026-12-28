@@ -90,7 +90,7 @@ object HfsPlus {
 
     /** [forceTotal] = exact number of 4 KiB blocks (multiple of 8) when formatting an existing image; 0 = auto size. */
     /** [spareNodes] = empty catalog nodes to set aside, for a volume that another tool will add many files to. */
-    fun build(root: HNode, label: String, forceTotal: Int = 0, spareNodes: Int = 0): HfsImage {
+    fun build(root: HNode, label: String, forceTotal: Int = 0, spareNodes: Int = 0, bless: Boolean = false): HfsImage {
         val nowSec = System.currentTimeMillis() / 1000
         val top = HNode(label, true, 0, nowSec, 493); top.kids.addAll(root.kids)
         val flat = ArrayList<Triple<HNode, Int, Int>>()
@@ -167,6 +167,14 @@ object HfsPlus {
         fork(vh, 112, a.toLong() * BS, a * BS, 1, a)
         fork(vh, 192, BS.toLong(), BS, 1 + a, 1)
         fork(vh, 272, catBlocks.toLong() * BS, catBlocks * BS, 2 + a, catBlocks)
+        if (bless) {
+            // What a Mac's firmware reads to find the loader: finderInfo[0] and [5] the folder, [1] boot.efi.
+            var folder = top
+            for (name in listOf("System", "Library", "CoreServices")) folder = folder.kids.first { it.name == name }
+            val loader = folder.kids.first { it.name == "boot.efi" }
+            val folderId = flat.first { it.first === folder }.third
+            vh.putInt(80, folderId); vh.putInt(84, flat.first { it.first === loader }.third); vh.putInt(100, folderId)
+        }
         System.arraycopy(vh.array(), 0, arr, 1024, 512)
 
         fun setBit(i: Int) { val p = BS + i / 8; arr[p] = (arr[p].toInt() or (0x80 shr (i % 8))).toByte() }
