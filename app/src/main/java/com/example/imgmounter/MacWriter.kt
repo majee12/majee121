@@ -126,7 +126,19 @@ private suspend fun writeInstaller(
             ?.takeIf { !File(it, "SharedSupport.dmg").isFile && !File(it, "BaseSystem.dmg").isFile }
             ?.let { File(it, "InstallESD.dmg") }
         val legacy = esdInApp ?: picked?.takeIf { isLegacyInstaller(it) }
+        // Big Sur and newer: a downloaded startup system, so it needn't be dug out of the installer.
+        val major = installerMajor(picked?.name ?: "")
+        val modernApp = appDir != null && File(appDir, "Contents/SharedSupport/SharedSupport.dmg").isFile
+        val recovery = if (legacy == null && (isPkgFile || modernApp)) findRecovery(downloads(), major) else null
+        if (recovery != null) {
+            step("Checking the startup system")
+            if (!appleImageIntact(recovery, File(recovery.parentFile, "BaseSystem.chunklist")))
+                return@withContext "Failed: the downloaded startup system is damaged. Download it again. Nothing was erased"
+        } else if (major != null && major >= 12) {
+            return@withContext "Failed: macOS $major needs its startup system. Download $major in the Startup system card first. Nothing was erased"
+        }
         val need = if (legacy != null) legacy.length() * 3 + (3L shl 30)
+            else if (recovery != null && isPkgFile) picked!!.length() * (if (usb == null) 2 else 1) + (3L shl 30)
             else if (isPkgFile) picked!!.length() * 3 + (5L shl 30) else 9L shl 30
         if (work.usableSpace < need) return@withContext "Failed: free at least ${human(need)} on the phone first"
 
@@ -161,6 +173,13 @@ private suspend fun writeInstaller(
                 ?: throw IOException("$pattern wasn't found in ${archive.name} (code $code) ${out.takeLast(200)}")
         }
 
+        /** Only Big Sur's installer still carries a whole BaseSystem.dmg; later ones hold a patch. */
+        suspend fun zipBaseSystem(zip: File): File = try {
+            take(zip, "BaseSystem.dmg", "basesystem")
+        } catch (e: IOException) {
+            throw IOException("this installer has no ready-made startup system. Download it in the Startup system card")
+        }
+
         if (legacy != null) {
             val source = legacySource(sevenZip, legacy, work, step)
             baseDmg = source.baseDmg
@@ -175,10 +194,10 @@ private suspend fun writeInstaller(
             appBytes = files.bytes
             val inside = File(appDir, files.support)
             val support = File(inside, "SharedSupport.dmg")
-            baseDmg = if (support.isFile) {
+            baseDmg = if (recovery != null) recovery else if (support.isFile) {
                 step("Finding the startup system inside SharedSupport.dmg")
                 val zip = take(support, "*.zip", "zip")
-                take(zip, "BaseSystem.dmg", "basesystem").also { zip.delete() }
+                zipBaseSystem(zip).also { zip.delete() }
             } else File(inside, "BaseSystem.dmg")
         } else if (picked == null) {
             val dir = src ?: return@withContext "Failed: choose a .pkg or .dmg file first"
@@ -197,10 +216,11 @@ private suspend fun writeInstaller(
             step("Unpacking the package. This takes a long time.")
             val support = unpackPackage(picked)
                 ?: return@withContext "Failed: this package has no SharedSupport.dmg. Choose InstallAssistant.pkg (Big Sur or newer)"
-            step("Finding the startup system inside SharedSupport.dmg")
-            val zip = take(support, "*.zip", "zip")
-            baseDmg = take(zip, "BaseSystem.dmg", "basesystem")
-            zip.delete()
+            baseDmg = recovery ?: run {
+                step("Finding the startup system inside SharedSupport.dmg")
+                val zip = take(support, "*.zip", "zip")
+                zipBaseSystem(zip).also { zip.delete() }
+            }
             shared = listOf("SharedSupport.dmg" to support)
         } else {
             if (picked.name.equals("SharedSupport.dmg", true)) return@withContext "Failed: SharedSupport.dmg can't start a Mac. Choose InstallAssistant.pkg"
@@ -213,7 +233,20 @@ private suspend fun writeInstaller(
             val compressed = raf.length() >= 512 && run { raf.seek(raf.length() - 512); raf.readInt() == 0x6B6F6C79 }
             if (compressed) {
                 val sink = FileSink(base.path, 0L)
-                try { udifConvert(raf, parseUdif(raf), sink, { false }) {}; sink.finish() } finally { sink.close() }
+                try {
+                    udifConvert(raf, parseUdif(raf), sink, { false }) {}
+                    sink.finish()
+                } catch (e: IOException) {
+                    if (e.message?.contains("LZFSE") != true) throw e
+                    // 7-Zip reads LZFSE. It gives the volumes on their own, and the largest is the startup system.
+                    val dir = File(work, "volumes")
+                    val (code, out) = Root.run(ns("${q(sevenZip)} x -y -tdmg -o${q(realPath(dir.path))} ${q(realPath(baseDmg.path))} 2>&1"))
+                    val volume = dir.listFiles()?.maxByOrNull { it.length() }
+                        ?: throw IOException("7-Zip could not unpack ${baseDmg.name} (code $code) ${out.takeLast(200)}")
+                    sink.close()
+                    base.delete()
+                    if (!volume.renameTo(base)) throw IOException("Can't move the startup system")
+                } finally { sink.close() }
             } else baseDmg.copyTo(base)
         }
         // Big Sur and newer: Apple's startup system is copied untouched to its own partition, because it may be APFS.

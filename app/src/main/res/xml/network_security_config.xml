@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Apple's recovery servers use plain HTTP. The images are checked against Apple's signature. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">osrecovery.apple.com</domain>
+        <domain includeSubdomains="false">oscdn.apple.com</domain>
+    </domain-config>
+</network-security-config>

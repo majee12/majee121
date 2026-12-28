@@ -160,7 +160,7 @@ fun MacSetupCard() {
             )
         }
     }
-    if (newer) { MacInstallerCard(); MacWriterCard(newer = true) } else OldMacCard()
+    if (newer) { MacInstallerCard(); RecoveryCard(); MacWriterCard(newer = true) } else OldMacCard()
 }
 
 @Composable
