@@ -369,6 +369,9 @@ build_hfsedit() {
 build_lklfuse() {
   local cross="" host="" d="$WORK/lkl" gnu="$WORK/gnu"
   [ "$ABI" = arm64-v8a ] && { cross=aarch64-linux-gnu-; host=aarch64-linux-gnu; }
+  # On x86_64 the kernel's zstd asks for a compiler header the kernel build hides, so its hand-written SIMD is off.
+  local extra=""
+  [ -z "$cross" ] && extra=KCFLAGS=-DZSTD_NO_INTRINSICS
   sudo apt-get install -y bc bison flex libelf-dev ${host:+gcc-$host libc6-dev-arm64-cross binutils-$host} || return 1
   (
     # The NDK settings exported above must not leak into this build.
@@ -392,7 +395,7 @@ build_lklfuse() {
     echo "lkl commit: $(git rev-parse HEAD)"
     printf 'CONFIG_HFS_FS=y\nCONFIG_HFSPLUS_FS=y\nCONFIG_NLS_UTF8=y\n' >>arch/lkl/configs/defconfig
     # -k: the other example programs may want libraries that are not here; only the kernel library matters.
-    make -k -C tools/lkl -j"$JOBS" CROSS_COMPILE="$cross" || true
+    make -k -C tools/lkl -j"$JOBS" CROSS_COMPILE="$cross" $extra || true
     lib="$(find "$d/tools/lkl" -name liblkl.a | head -1)"
     [ -n "$lib" ]
     "${cross}gcc" -O2 -static -D_FILE_OFFSET_BITS=64 -Itools/lkl/include -I"$gnu/include" -I"$gnu/include/fuse3" \

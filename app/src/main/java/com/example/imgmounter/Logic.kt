@@ -218,7 +218,7 @@ private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Bool
     val attempts = drivers.joinToString("\n") { d ->
         val bin = "${Drivers.nativeDir}/${d.libName}"
         """
-        ${q(bin)} ${d.args(ro)} ${if (visible) d.shared else ""} "@SRC" ${q(mp)} >/data/local/tmp/imgmounter.err 2>&1 ${if (d.fs == "hfsplus-rw") "&" else ""}
+        ${q(bin)} ${d.args(ro)} ${if (visible) d.shared else ""} "@SRC" ${q(mp)} >/data/local/tmp/imgmounter.err 2>&1 ${if (d.fs == "hfsplus-rw") "& W=@!" else ""}
         # A driver can need a while to read a large volume, so keep looking for up to 15 seconds.
         for I in @(seq 1 30); do grep -q ' ${mp} ' /proc/mounts && break; sleep 0.5; done
         if grep -q ' ${mp} ' /proc/mounts; then
@@ -226,6 +226,7 @@ private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Bool
           echo "Mounted with the bundled ${d.title} driver at ${disp(mp)}"
           exit 0
         fi
+        ${if (d.fs == "hfsplus-rw") "kill @W 2>/dev/null; sleep 1; umount -l ${q(mp)} 2>/dev/null" else ""}
         WHY=@(tail -n 1 /data/local/tmp/imgmounter.err 2>/dev/null)
         LAST="@LAST; the bundled ${d.title} driver could not mount it (@{WHY:-it gave no message})"
         """.trimIndent().replace("@", "$")
@@ -287,7 +288,17 @@ private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Bool
         .replace("{{MP}}", q(mp)).replace("{{ROOT}}", q(root)).replace("{{TYPES}}", types).replace("{{SHOW}}", disp(mp)).replace("{{BINDS}}", binds)
         .replace("{{USERSPACE}}", userspace).replace("{{UMASK}}", if (visible) ",umask=0000" else "")
     val (c, o) = Root.run(ns(script))
-    return (c == 0) to o.lines().lastOrNull().orEmpty()
+    var message = o.lines().lastOrNull().orEmpty()
+    if (c == 0 && !ro && isJournaledHfs(real, offset)) message += ". This volume is journaled, so it opened for reading only. " +
+        "To write to it, turn journaling off on a Mac: diskutil disableJournal /Volumes/NAME"
+    return (c == 0) to message
+}
+
+/** Linux only writes to HFS+ without a journal. The flag is bit 13 of the volume header's attributes. */
+private suspend fun isJournaledHfs(file: String, offset: Long): Boolean {
+    if (detectFs(file, offset) != "hfsplus") return false
+    val header = readBytes(file, offset + 1024, 8)
+    return header.size >= 8 && header[6].toInt() and 0x20 != 0
 }
 
 suspend fun unmountImage(m: Mount): String {
@@ -296,7 +307,10 @@ suspend fun unmountImage(m: Mount): String {
         "umount ${q(m.mp)} || umount -l ${q(m.mp)}; " +
         // Remove any further copies stacked on the same folder.
         "for i in 1 2 3 4 5 6; do grep -qF ${q(" " + m.mp + " ")} /proc/mounts || break; umount -l ${q(m.mp)} || break; done; " +
-        "umount -l ${q("/mnt/imgview/$nm")} 2>/dev/null; rmdir ${q("/mnt/imgview/$nm")} 2>/dev/null; losetup -d ${m.dev} 2>/dev/null; rmdir ${q(m.mp)}; echo done"
+        "umount -l ${q("/mnt/imgview/$nm")} 2>/dev/null; rmdir ${q("/mnt/imgview/$nm")} 2>/dev/null; losetup -d ${m.dev} 2>/dev/null; rmdir ${q(m.mp)}; " +
+        "i=0; while pgrep -f ${q("liblklfuse[.]so .*/" + nm + "\$")} >/dev/null 2>&1; do " +
+        "i=\$((i+1)); [ \$i -gt 120 ] && { echo 'Still writing to the volume. Wait before unplugging it'; exit 1; }; sleep 0.5; done; " +
+        "sync; echo done"
     val (_, o) = Root.run(ns(s))
     return if (o.endsWith("done")) "Unmounted ${disp(m.mp)}" else o
 }
