@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.io.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -135,6 +136,20 @@ private fun patchInfo(text: String): String {
     return text.substring(0, at) + part + text.substring(end)
 }
 
+/** Removes the temporary folder with root. Returns why it couldn't, or null when it is gone. */
+private suspend fun clearWork(work: File): String? {
+    val path = q(realPath(work.path))
+    // Deleting would reach into anything mounted inside, so that is checked first.
+    val (code, out) = Root.run(ns(
+        "if grep -qE '^[^ ]+ [^ ]*/IMGMounter/mac(/[^ ]*)? ' /proc/mounts; then echo MOUNTED; exit 1; fi; rm -rf $path 2>&1"
+    ))
+    return when {
+        code == 0 -> null
+        out == "MOUNTED" -> "something is mounted inside ${work.path}. Unmount it or restart the phone, then try again"
+        else -> "could not remove the old ${work.path}: ${out.takeLast(200)}"
+    }
+}
+
 private suspend fun writeInstaller(
     libDir: String, src: File?, picked: File?, appDir: File?, usb: UsbBlock?, image: String, onWriting: () -> Unit, report: (String) -> Unit, progress: (Float) -> Unit
 ): String = withContext(Dispatchers.IO) {
@@ -145,8 +160,12 @@ private suspend fun writeInstaller(
     if (!File(tool).exists()) return@withContext "Failed: this build has no HFS+ writer. Check the hfsedit log in the GitHub build"
     val work = File("/sdcard/IMGMounter/mac")
     try {
-        work.deleteRecursively()
-        if (!work.mkdirs()) return@withContext "Failed: could not create ${work.path}"
+        // An interrupted run leaves files made with root, which the app alone may not be able to remove.
+        clearWork(work)?.let { return@withContext "Failed: $it" }
+        if (!work.mkdirs() && !work.isDirectory) {
+            val why = Root.run(ns("ls -ld ${q(realPath(work.parentFile!!.path))} ${q(realPath(work.path))} 2>&1")).second
+            return@withContext "Failed: could not create ${work.path}\n$why"
+        }
         val isPkgFile = picked != null && isPkg(picked.path)
         // Sierra and older: the input is InstallESD.dmg or Apple's download that wraps it.
         val esdInApp = appDir?.let { File(it, "Contents/SharedSupport") }
@@ -488,7 +507,8 @@ private suspend fun writeInstaller(
     } catch (e: Exception) {
         "Failed: ${e.message}"
     } finally {
-        work.deleteRecursively()
+        // Also after Cancel: these temporary files can take tens of gigabytes.
+        withContext(NonCancellable) { clearWork(work) }
     }
 }
 
