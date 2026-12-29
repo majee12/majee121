@@ -1,0 +1,243 @@
+package com.example.imgmounter
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+// Installs Windows onto a disk that already has it, without partitioning or formatting: the old system
+// folders move into Windows.old, the new image is applied beside them and the boot files are rewritten.
+
+private const val ESP_TYPE = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+private const val DATA_TYPE = "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
+
+/** The boot and Windows partitions of an existing disk, and how a BCD names them. */
+data class KeepTarget(
+    val mbr: Boolean, val bootLba: Long, val bootSectors: Long, val winLba: Long, val winSectors: Long,
+    val bcdDisk: String, val bcdBoot: String, val bcdWindows: String
+)
+
+/** Reads the partition table in [head], the first MiB of a disk with 512-byte sectors. */
+fun findWindowsPartitions(head: ByteArray): KeepTarget {
+    fun no(why: String): Nothing = throw IOException(why)
+    if (head.size < 1024) no("The disk can't be read")
+    val b = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN)
+    fun u32(at: Int) = b.getInt(at).toLong() and 0xFFFFFFFFL
+    if (String(head, 512, 8, Charsets.US_ASCII) == "EFI PART") {
+        val first = b.getLong(512 + 72)
+        val count = b.getInt(512 + 80)
+        val size = b.getInt(512 + 84)
+        if (first < 2 || count !in 1..1024 || size !in 128..4096 || first * 512 + count.toLong() * size > head.size)
+            no("This partition table can't be read")
+        val entries = (0 until count).map { (first * 512).toInt() + it * size }
+        fun sectors(at: Int) = b.getLong(at + 40) - b.getLong(at + 32) + 1
+        val boot = entries.firstOrNull { gptGuid(head, it) == ESP_TYPE } ?: no("This disk has no EFI partition")
+        val win = entries.filter { gptGuid(head, it) == DATA_TYPE }.maxByOrNull { sectors(it) }
+            ?: no("This disk has no Windows partition")
+        return KeepTarget(false, b.getLong(boot + 32), sectors(boot), b.getLong(win + 32), sectors(win),
+            gptGuid(head, 512 + 56), gptGuid(head, boot + 16), gptGuid(head, win + 16))
+    }
+    if (head[510] != 0x55.toByte() || head[511] != 0xAA.toByte()) no("This disk has no partition table")
+    val entries = (0..3).map { 446 + it * 16 }
+    fun type(at: Int) = head[at + 4].toInt() and 0xFF
+    val boot = entries.firstOrNull { head[it] == 0x80.toByte() && (type(it) == 0x0B || type(it) == 0x0C) }
+        ?: no("This disk has no active FAT32 boot partition. Only that MBR layout is supported")
+    val win = entries.filter { type(it) == 0x07 }.maxByOrNull { u32(it + 12) } ?: no("This disk has no Windows partition")
+    val signature = u32(440)
+    if (signature == 0L) no("This disk has no MBR signature")
+    return KeepTarget(true, u32(boot + 8), u32(boot + 12), u32(win + 8), u32(win + 12),
+        "mbr:" + signature.toString(16), (u32(boot + 8) * 512).toString(), (u32(win + 8) * 512).toString())
+}
+
+/** Installs image [index] of [chosen] onto the USB drive [usb], or else the .img [image], keeping its files. */
+suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: String, usb: UsbBlock?, portableMode: Boolean): String {
+    val dir = Drivers.nativeDir
+    listOf("libwimlib.so", "libmkbcd.so").firstOrNull { !File(dir, it).exists() }
+        ?.let { return "This build doesn't include $it. Check the driver build log." }
+    val source: String
+    var wim: Udf.Range? = null
+    val target: KeepTarget
+    try {
+        source = if (!File(chosen).isDirectory) chosen else withContext(Dispatchers.IO) { wimInFolder(File(chosen))?.path }
+            ?: return "No install.wim or install.esd in that folder (split install.swm files aren't supported)"
+        if (source.endsWith(".iso", ignoreCase = true)) wim = withContext(Dispatchers.IO) {
+            Udf.find(File(source), "sources/install.wim") ?: Udf.find(File(source), "sources/install.esd")
+        } ?: return "No install.wim or install.esd found in the ISO"
+        if (usb == null) withContext(Dispatchers.IO) { imageProblem(File(image), File(source)) }?.let { return it }
+        Operation.begin("Installing…", "Check the disk", "Apply Windows and boot files")
+        val head = withContext(Dispatchers.IO) {
+            if (usb == null) ByteArray(1 shl 20).also { bytes ->
+                File(image).inputStream().use { java.io.DataInputStream(it).readFully(bytes) }
+            } else {
+                // The app creates the file first, so it can still read it after root has filled it.
+                val copy = File(cacheDir, "disk-head").apply { writeBytes(ByteArray(0)) }
+                val (code, out) = Root.run(ns("dd if=${q(usb.path)} of=${q(copy.path)} bs=1048576 count=1 2>&1"))
+                if (code != 0) throw IOException("Could not read the drive: ${out.takeLast(200)}")
+                copy.readBytes().also { copy.delete() }
+            }
+        }
+        target = findWindowsPartitions(head)
+    } catch (e: IOException) {
+        return e.message ?: "Could not read the disk or the Windows source"
+    }
+
+    val real = usb?.path ?: realPath(image)
+    val portableFile = File(cacheDir, "portable.xml").apply { writeText(portableXml()) }
+    val inUse = if (usb == null) """
+        [ -f "@IMG" ] || fail 'The image is gone'
+        [ -z "@(losetup -j "@IMG" 2>/dev/null)" ] || fail 'The image is mounted. Unmount it first'
+        grep -qxF "@IMG" /config/usb_gadget/*/functions/mass_storage*/lun*/file 2>/dev/null && fail 'The image is shared over USB. Stop sharing it first'
+    """.trimIndent() else """
+        N={{NAME}}
+        case "@(readlink -f /sys/block/@N)" in */usb*) ;; *) fail 'The USB drive is gone. Reconnect it and tap Refresh' ;; esac
+        [ "@(cat /sys/block/@N/size)" = {{SECTORS}} ] || fail 'A different drive is connected now. Tap Refresh'
+        for d in /sys/block/@N /sys/block/@N/@N*; do
+          [ -f @d/dev ] || continue
+          v=@(tr : , < @d/dev)
+          sm unmount public:@v >/dev/null 2>&1
+          umount /dev/block/@{d##*/} 2>/dev/null
+          grep -qE "(vold/public:@v|/dev/block/@{d##*/}) " /proc/mounts && fail 'Android is still using the drive. Close apps that use it and try again'
+        done
+        [ -f "@SRC" ] || fail 'The Windows source is on this drive. Copy it to the phone first'
+    """.trimIndent()
+
+    // '@' stands for the shell's '$'.
+    val script = """
+        fail() { echo "@1"; exit 1; }
+        IMG={{IMG}}; SRC={{SRC}}; T=/mnt/imgmount/.direct; E=""; W=""; S=""; X=""; OLD=""; EBCD=""; BBCD=""
+        mountwin() { mount -t ntfs3 @W @T/win 2>/dev/null || {{BIN}}/libntfs3g.so @W @T/win; }
+        unmountwin() {
+          umount @T/win || return 1
+          for i in @(seq 120); do pidof libntfs3g.so >/dev/null || break; sleep 1; done
+          sync
+        }
+        # The entry of folder @1 called @2, whatever its capitals.
+        entry() { find "@1" -mindepth 1 -maxdepth 1 -iname "@2" 2>/dev/null | head -n 1; }
+        restore() {
+          grep -q " @T/win " /proc/mounts || mountwin
+          [ -d "@T/win/@OLD" ] || { echo "Could not put the old Windows back. Its files are in the @OLD folder on the disk"; return; }
+          bad=""
+          for f in "@T/win/@OLD"/*; do
+            [ -e "@f" ] || [ -L "@f" ] || continue
+            name="@{f##*/}"
+            new="@(entry "@T/win" "@name")"
+            [ -z "@new" ] || rm -rf "@new"
+            mv "@f" "@T/win/@name" || bad=1
+          done
+          if [ -z "@bad" ]; then rmdir "@T/win/@OLD"; echo 'The old Windows was put back'
+          else echo "Could not put everything back. The rest is in the @OLD folder on the disk"; fi
+          [ -z "@EBCD" ] || cp "@EBCD.old" "@EBCD"
+          [ -z "@BBCD" ] || cp "@BBCD.old" "@BBCD"
+        }
+        cleanup() {
+          [ -z "@OLD" ] || restore
+          umount @T/win 2>/dev/null; umount @T/esp 2>/dev/null
+          [ -n "@E" ] && losetup -d @E; [ -n "@W" ] && losetup -d @W; [ -n "@S" ] && losetup -d @S; [ -n "@X" ] && rm -f "@X"; rm -f @T/source.iso
+          rmdir @T/win @T/esp @T 2>/dev/null
+        }
+        trap cleanup EXIT
+        mkdir -p @T/win @T/esp
+{{INUSE}}
+        attach() {
+          d=@(losetup -f)
+          losetup -o @1 -S @2 @d "@IMG" 2>/dev/null || losetup -o @1 --sizelimit @2 @d "@IMG" || return 1
+          [ "@(blockdev --getsize64 @d)" = "@2" ] || { losetup -d @d; return 1; }
+          D=@d
+        }
+        attach {{EOFF}} {{ELEN}} || fail 'No usable loop device for the boot partition'; E=@D
+        attach {{WOFF}} {{WLEN}} || fail 'No usable loop device for the Windows partition'; W=@D
+        [ "@(dd if=@W bs=1 skip=3 count=8 2>/dev/null)" != "-FVE-FS-" ] || fail 'The Windows partition is locked with BitLocker. Turn BitLocker off on the PC first'
+        if [ -n "{{SLEN}}" ]; then
+          ln -sf "@SRC" @T/source.iso
+          S=@(losetup -f)
+          if losetup -r -o {{SOFF}} -S {{SLEN}} @S @T/source.iso 2>/dev/null || losetup -r -o {{SOFF}} @S @T/source.iso 2>/dev/null; then SRC=@S
+          else
+            S=""; X=/data/local/tmp/imgmounter-install.wim
+            echo "Copying the Windows image out of the ISO"
+            dd if="@SRC" of="@X" bs=2048 skip={{SBLOCK}} count={{SCOUNT}} 2>/dev/null && [ "@(stat -c %s "@X")" = "{{SLEN}}" ] ||
+              fail 'Could not get the Windows image out of the ISO. Check the free space on the phone'
+            SRC="@X"
+          fi
+        fi
+        [ -e "@SRC" ] || fail 'No install.wim or install.esd found'
+        {{BIN}}/libwimlib.so info "@SRC" {{INDEX}} >/dev/null 2>&1 || fail 'The Windows source has no edition with that number'
+        mount -t vfat @E @T/esp || fail 'Could not mount the boot partition'
+        mountwin || fail 'Could not open the Windows partition. If the PC did not shut down fully, start it and shut it down with Shift held'
+        sys="@(entry "@T/win" Windows)"
+        [ -n "@sys" ] && [ -n "@(entry "@sys" System32)" ] || fail 'There is no Windows on this disk to keep'
+        hib="@(entry "@T/win" hiberfil.sys)"
+        [ -z "@hib" ] || [ "@(head -c 4 "@hib" | tr A-Z a-z)" != hibr ] || fail 'Windows on this disk is hibernated. Start it on the PC, then shut it down with Shift held'
+        touch @T/win/.imgmounter && rm @T/win/.imgmounter || fail 'The Windows partition opened read-only. Shut Windows down fully and try again'
+        free=@(stat -f -c %a @T/win); block=@(stat -f -c %S @T/win)
+        [ @((free / (1048576 / block))) -ge 20480 ] || fail 'Keeping the old Windows needs at least 20 GB free on the Windows partition'
+        name=Windows.old; n=1
+        while [ -n "@(entry "@T/win" "@name")" ]; do name=Windows.old.@n; n=@((n+1)); done
+        mkdir "@T/win/@name" || fail 'Could not create the folder for the old Windows'
+        OLD="@name"
+        echo "Moving the old Windows into @OLD"
+        for part in Windows "Program Files" "Program Files (x86)" "Program Files (Arm)" ProgramData Users PerfLogs inetpub "Documents and Settings"; do
+          found="@(entry "@T/win" "@part")"
+          if [ -n "@found" ] || [ -L "@T/win/@part" ]; then
+            [ -n "@found" ] || found="@T/win/@part"
+            mv "@found" "@T/win/@OLD/" || fail "Could not move @part"
+          fi
+        done
+        unmountwin || fail 'Could not finish moving the old files'
+        {{BIN}}/libwimlib.so apply "@SRC" {{INDEX}} @W 2>&1 || fail 'Applying failed'
+        mountwin || fail 'Could not open the new Windows'
+        [ -f @T/win/Windows/Boot/EFI/bootmgfw.efi ] || fail 'bootmgfw.efi is missing from this Windows image'
+        M=@T/esp/EFI/Microsoft/Boot
+        mkdir -p @T/esp/EFI/Boot @M
+        if [ -f @M/BCD ]; then cp @M/BCD @M/BCD.old || fail 'Could not back up the boot menu'; EBCD=@M/BCD; fi
+        cp @T/win/Windows/Boot/EFI/bootmgfw.efi @T/esp/EFI/Boot/bootx64.efi && cp @T/win/Windows/Boot/EFI/bootmgfw.efi @M/ &&
+          cp -r @T/win/Windows/Boot/Fonts @M/ || fail 'Could not copy boot files'
+        rm -f @M/BCD
+        {{BIN}}/libmkbcd.so @M/BCD {{DISK}} {{EGUID}} {{WGUID}} || fail 'Could not create the BCD'
+        if [ -n "{{BIOS}}" ]; then
+          if [ -f @T/win/Windows/Boot/PCAT/bootmgr ]; then
+            mkdir -p @T/esp/Boot
+            if [ -f @T/esp/Boot/BCD ]; then cp @T/esp/Boot/BCD @T/esp/Boot/BCD.old || fail 'Could not back up the BIOS boot menu'; BBCD=@T/esp/Boot/BCD; fi
+            cp @T/win/Windows/Boot/PCAT/bootmgr @T/esp/bootmgr && cp -r @T/win/Windows/Boot/Fonts @T/esp/Boot/ || fail 'Could not copy the BIOS boot files'
+            rm -f @T/esp/Boot/BCD
+            {{BIN}}/libmkbcd.so @T/esp/Boot/BCD {{DISK}} {{EGUID}} {{WGUID}} bios || fail 'Could not create the BIOS BCD'
+          else echo NOBIOS; fi
+        fi
+        if [ -n "{{PORTABLEON}}" ]; then
+          mkdir -p @T/win/Windows/Panther
+          if [ -e @T/win/Windows/Panther/unattend.xml ]; then echo NOPORTABLE
+          else cp {{PORTABLE}} @T/win/Windows/Panther/unattend.xml || fail 'Could not write the portable-mode settings'; fi
+        fi
+        echo "KEPT @OLD"
+        OLD=""
+        unmountwin || fail 'Could not finish writing the Windows partition'
+        umount @T/esp || fail 'Could not finish writing the boot partition'
+        sync; blockdev --flushbufs "@IMG" 2>/dev/null
+        echo DONE
+    """.trimIndent().replace("{{INUSE}}", inUse).replace("@", "$")
+        .replace("{{NAME}}", usb?.name ?: "").replace("{{SECTORS}}", usb?.sectors?.toString() ?: "")
+        .replace("{{IMG}}", q(real)).replace("{{SRC}}", q(realPath(source))).replace("{{BIN}}", q(dir))
+        .replace("{{PORTABLEON}}", if (portableMode) "1" else "").replace("{{PORTABLE}}", q(portableFile.path))
+        .replace("{{BIOS}}", if (target.mbr) "1" else "").replace("{{INDEX}}", index.toString())
+        .replace("{{EOFF}}", (target.bootLba * 512).toString()).replace("{{ELEN}}", (target.bootSectors * 512).toString())
+        .replace("{{WOFF}}", (target.winLba * 512).toString()).replace("{{WLEN}}", (target.winSectors * 512).toString())
+        .replace("{{SOFF}}", (wim?.offset ?: 0).toString()).replace("{{SLEN}}", wim?.length?.toString() ?: "")
+        .replace("{{SBLOCK}}", ((wim?.offset ?: 0) / 2048).toString()).replace("{{SCOUNT}}", ((wim?.length ?: 0) / 2048).toString())
+        .replace("{{DISK}}", target.bcdDisk).replace("{{EGUID}}", target.bcdBoot).replace("{{WGUID}}", target.bcdWindows)
+
+    Operation.at(1, "Moving the old Windows and applying the new one")
+    val progress = Regex("^([^:]+): .*\\((\\d{1,3})%\\)")
+    val (code, out) = Root.stream(ns(script)) { line ->
+        val m = progress.find(line)
+        if (m != null) Operation.at(1, line.removeSuffix(" done"), m.groupValues[2].toInt() / 100f)
+        m != null
+    }
+    withContext(Dispatchers.IO) { portableFile.delete() }
+    if (code != 0) return out.lines().takeLast(4).joinToString(" ").ifEmpty { "Install failed" }
+    val old = out.lines().lastOrNull { it.startsWith("KEPT ") }?.removePrefix("KEPT ") ?: "Windows.old"
+    val modes = if (target.mbr && "NOBIOS" !in out) "UEFI or Legacy BIOS" else "UEFI only"
+    val note = if ("NOPORTABLE" in out) " This image has its own unattend.xml, so portable mode wasn't set." else ""
+    return "Windows applied ($modes). The old system is in the $old folder. Its programs and accounts don't carry over, " +
+        "but your files are in $old\\Users.$note"
+}

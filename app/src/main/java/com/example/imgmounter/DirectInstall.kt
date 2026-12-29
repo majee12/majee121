@@ -17,7 +17,7 @@ import java.nio.ByteBuffer
 import java.util.UUID
 
 /** A GUID stored in GPT's mixed-endian form, as text. */
-private fun gptGuid(b: ByteArray, at: Int): String {
+internal fun gptGuid(b: ByteArray, at: Int): String {
     val o = intArrayOf(3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15)
     val bytes = ByteArray(16) { b[at + o[it]] }
     val bb = ByteBuffer.wrap(bytes)
@@ -55,7 +55,7 @@ suspend fun usbBlocks(): List<UsbBlock> {
  * Only ever writes to the new image file or the chosen USB drive, through size-limited loop devices.
  */
 /** install.wim or install.esd inside an extracted Windows ISO folder, matching names in any case. */
-private fun wimInFolder(dir: File): File? {
+internal fun wimInFolder(dir: File): File? {
     fun child(d: File, name: String) = d.listFiles()?.firstOrNull { it.name.equals(name, ignoreCase = true) }
     val sources = child(dir, "sources") ?: dir
     return child(sources, "install.wim") ?: child(sources, "install.esd")
@@ -328,6 +328,9 @@ fun DirectInstallCard() {
     var drives by remember { mutableStateOf<List<UsbBlock>>(emptyList()) }
     var drive by remember { mutableStateOf<UsbBlock?>(null) }
     var confirm by remember { mutableStateOf(false) }
+    var keep by remember { mutableStateOf(false) }
+    var keepPortable by remember { mutableStateOf(true) }
+    val keeping = keep && (toUsb || existing)
     var refresh by remember { mutableIntStateOf(0) }
     LaunchedEffect(toUsb, refresh) {
         drive = null
@@ -343,11 +346,16 @@ fun DirectInstallCard() {
         val gb = size.toIntOrNull() ?: 0
         val useMbr = mbr
         val useLegacyOnly = mbr && legacyOnly
+        val keepFiles = keep && (target != null || reuse)
+        val portableMode = keepPortable
         result = ""
         Operation.reset(); Operation.busy.value = true
         val runningJob = Background.scope.launch {
             result = try {
-                Background.working(ctx) { directInstall(ctx.cacheDir, from, index, image, gb, target, useMbr, reuse, useLegacyOnly) }
+                Background.working(ctx) {
+                    if (keepFiles) keepInstall(ctx.cacheDir, from, index, image, target, portableMode)
+                    else directInstall(ctx.cacheDir, from, index, image, gb, target, useMbr, reuse, useLegacyOnly)
+                }
             } finally { Operation.busy.value = false }
             // Anything but the success line is a failure, however the script worded it.
             Outcome.message = if (result.startsWith("Windows applied") || Outcome.failed(result)) result else "Install failed: $result"
@@ -359,9 +367,12 @@ fun DirectInstallCard() {
         val what = target?.title ?: oldImage.substringAfterLast('/')
         AlertDialog(
             onDismissRequest = { confirm = false },
-            title = { Text(if (toUsb) "Erase this drive?" else "Erase this image?") },
-            text = { Text("Everything on $what will be permanently deleted. It will be partitioned as ${if (mbr) "MBR" else "GPT"}.") },
-            confirmButton = { TextButton({ confirm = false; if (!toUsb || target != null) install(target) }) { Text("Erase and install") } },
+            title = { Text(if (keeping) "Replace Windows?" else if (toUsb) "Erase this drive?" else "Erase this image?") },
+            text = {
+                Text(if (keeping) "The Windows on $what moves to a Windows.old folder and a new one is installed. Nothing is formatted. The boot menu is replaced, so other boot entries are lost. Back up anything important first."
+                    else "Everything on $what will be permanently deleted. It will be partitioned as ${if (mbr) "MBR" else "GPT"}.")
+            },
+            confirmButton = { TextButton({ confirm = false; if (!toUsb || target != null) install(target) }) { Text(if (keeping) "Install" else "Erase and install") } },
             dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } }
         )
     }
@@ -369,13 +380,15 @@ fun DirectInstallCard() {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Windows To Go (experimental)", style = MaterialTheme.typography.titleMedium)
             Text("Applies Windows onto a USB drive, a new virtual disk or an existing .img. No installer runs on the PC. Secure Boot may need to be off.", style = MaterialTheme.typography.bodySmall)
-            Text("Partition scheme", style = MaterialTheme.typography.labelMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PopChip(!mbr, { mbr = false; legacyOnly = false }, { Text("GPT") })
-                PopChip(mbr && !legacyOnly, { mbr = true; legacyOnly = false }, { Text("MBR") })
-                PopChip(mbr && legacyOnly, { mbr = true; legacyOnly = true }, { Text("Legacy only (old Mac)") })
+            if (!keeping) {
+                Text("Partition scheme", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PopChip(!mbr, { mbr = false; legacyOnly = false }, { Text("GPT") })
+                    PopChip(mbr && !legacyOnly, { mbr = true; legacyOnly = false }, { Text("MBR") })
+                    PopChip(mbr && legacyOnly, { mbr = true; legacyOnly = true }, { Text("Legacy only (old Mac)") })
+                }
+                Text("GPT boots UEFI PCs. MBR boots UEFI and Legacy BIOS. Legacy only is for older Macs: write the drive, then fit it inside the Mac.", style = MaterialTheme.typography.bodySmall)
             }
-            Text("GPT boots UEFI PCs. MBR boots UEFI and Legacy BIOS. Legacy only is for older Macs: write the drive, then fit it inside the Mac.", style = MaterialTheme.typography.bodySmall)
             PathField(source, "Windows ISO, install.wim or install.esd", true) { source = it; sourceDir = "" }
             PathField(sourceDir, "or extracted Windows folder", false) { sourceDir = it; source = "" }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -393,10 +406,22 @@ fun DirectInstallCard() {
                 }
                 OutlinedButton({ refresh++ }) { Text("Refresh") }
             } else if (existing) {
-                PathField(oldImage, "Image to install into (will be erased)", true) { oldImage = it }
+                PathField(oldImage, if (keep) "Image with Windows on it" else "Image to install into (will be erased)", true) { oldImage = it }
             } else {
                 PathField(folder, "Save windows.img in", false) { folder = it }
                 OutlinedTextField(size, { size = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text("Disk size (GB, at least 20)") }, singleLine = true)
+            }
+            if (toUsb || existing) {
+                Row(Modifier.fillMaxWidth().clickable { keep = !keep }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(keep, { keep = it })
+                    Text("Keep the files: move the old Windows to Windows.old")
+                }
+            }
+            if (keeping) {
+                Row(Modifier.fillMaxWidth().clickable { keepPortable = !keepPortable }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(keepPortable, { keepPortable = it })
+                    Text("Portable mode (the disk boots over USB)")
+                }
             }
             OutlinedTextField(edition, { edition = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text("Edition number") }, singleLine = true)
             val ready = if (toUsb) drive != null else if (existing) oldImage.isNotBlank() else (size.toIntOrNull() ?: 0) in 20..2000

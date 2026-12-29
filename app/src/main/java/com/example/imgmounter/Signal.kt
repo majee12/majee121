@@ -75,7 +75,7 @@ fun SignalPanel(fraction: Float, modifier: Modifier = Modifier) {
     val sweep = loop(2600)
     val known = fraction >= 0f
     val done = animateFloatAsState(fraction.coerceIn(0f, 1f), tween(600), label = "done")
-    Box(modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(18.dp)).background(Screen)) {
+    Box(modifier.fillMaxWidth().height(115.dp).clip(RoundedCornerShape(18.dp)).background(Screen)) {
         Canvas(Modifier.matchParentSize()) {
             val t = phase.value
             val gap = 9.dp.toPx()
@@ -117,7 +117,7 @@ fun SignalPanel(fraction: Float, modifier: Modifier = Modifier) {
         }
         Text(
             if (known) "● RUNNING" else "● SCANNING",
-            Modifier.align(Alignment.TopEnd).padding(14.dp).clip(RoundedCornerShape(50)).background(Calm)
+            Modifier.align(Alignment.TopEnd).padding(12.dp).clip(RoundedCornerShape(50)).background(Calm)
                 .padding(horizontal = 10.dp, vertical = 2.dp),
             color = Screen, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace
         )

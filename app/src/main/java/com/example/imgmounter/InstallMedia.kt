@@ -31,6 +31,42 @@ private fun plist(body: String) = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
     "<plist version=\"1.0\">\n<dict>\n$body</dict>\n</plist>\n"
 
 /**
+ * Writes [from] to [to] the way createinstallmedia puts it on the drive: identities that erase the disk
+ * lose their "Cryptex1," entries, and everything else stays byte for byte. On the 26.7.4 installer this
+ * gives the same file as Apple's tool. It reads Apple's tab-indented XML one identity at a time.
+ */
+fun trimBuildManifest(from: File, to: File) {
+    val erase = Regex("<key>RestoreBehavior</key>\\s*<string>Erase</string>")
+    to.bufferedWriter().use { out ->
+        fun put(line: String) { out.write(line); out.write("\n") }
+        fun flush(identity: List<String>) {
+            if (!erase.containsMatchIn(identity.joinToString("\n"))) return identity.forEach(::put)
+            var end: String? = null // the closing line of the entry being left out
+            identity.forEachIndexed { i, line ->
+                val indent = line.takeWhile { it == '\t' }
+                if (end != null) {
+                    if (line == end) end = null
+                } else if (line.startsWith("$indent<key>Cryptex1,") && identity.getOrNull(i + 1) == "$indent<dict>") {
+                    end = "$indent</dict>"
+                } else put(line)
+            }
+        }
+        var identity: MutableList<String>? = null
+        from.useLines { lines ->
+            for (line in lines) {
+                if (line == "\t\t<dict>") identity = mutableListOf()
+                val current = identity
+                if (current == null) put(line) else {
+                    current.add(line)
+                    if (line == "\t\t</dict>") { flush(current); identity = null }
+                }
+            }
+        }
+        identity?.forEach(::put) // a file that ends early is passed on as it was
+    }
+}
+
+/**
  * Manifest lines for the files that make the volume bootable. [boot] is the folder the zip was unpacked into,
  * [base] Apple's startup system, kept as one compressed file.
  */
@@ -50,8 +86,11 @@ fun mediaLines(boot: File, base: File, chunklist: File?, app: String, work: File
     add("$core/SystemVersion.plist", version)
     for (name in listOf("BridgeVersion.bin", "BridgeVersion.plist", "PlatformSupport.plist"))
         File(boot, "$BOOT/$name").takeIf { it.isFile }?.let { add("$core/$name", it) }
-    File(boot, "$BOOT/BuildManifest.plist").takeIf { it.isFile }
-        ?.let { add("/usr/standalone/i386/SecureBoot.bundle/Contents/Resources/BuildManifest.plist", it) }
+    File(boot, "$BOOT/BuildManifest.plist").takeIf { it.isFile }?.let {
+        val trimmed = File(work, "BuildManifest.plist")
+        trimBuildManifest(it, trimmed)
+        add("/usr/standalone/i386/SecureBoot.bundle/Contents/Resources/BuildManifest.plist", trimmed)
+    }
     // Apple's signatures, used by Macs with secure boot.
     tree("$MANIFESTS/Boot/restore", "/restore")
     tree("$MANIFESTS/RecoveryBoot", "")
