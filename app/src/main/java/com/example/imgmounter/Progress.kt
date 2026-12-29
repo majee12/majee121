@@ -206,14 +206,11 @@ private fun FullProgress(task: FloatTask, seconds: Long) {
                 }
                 Surface(color = cs.surfaceContainerLow, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        val bar = Modifier.fillMaxWidth().height(6.dp)
-                        if (fraction >= 0f) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("${(fraction * 100).toInt().coerceIn(1, 100)}%", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = cs.primary)
-                                if (alone) Text(Live.speed, style = MaterialTheme.typography.titleSmall)
-                            }
-                            LinearProgressIndicator(progress = { fraction.coerceIn(0f, 1f) }, modifier = bar, strokeCap = StrokeCap.Round)
-                        } else LinearProgressIndicator(modifier = bar, strokeCap = StrokeCap.Round)
+                        if (fraction >= 0f) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${(fraction * 100).toInt().coerceIn(1, 100)}%", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = cs.primary)
+                            if (alone) Text(Live.speed, style = MaterialTheme.typography.titleSmall)
+                        }
+                        SignalPanel(fraction)
                         Text(label.ifEmpty { "Working…" }, style = MaterialTheme.typography.titleMedium)
                         if (alone && Live.done > 0) Text(
                             human(Live.done) + if (Live.total > 0) " of " + human(Live.total) else " done",

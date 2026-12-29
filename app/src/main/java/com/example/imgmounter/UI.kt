@@ -543,7 +543,7 @@ fun Browse(
                     OutlinedTextField(query, { query = it; wanted = "" }, Modifier.fillMaxWidth().padding(top = 8.dp),
                         label = { Text("Search this folder") }, singleLine = true)
                     TextButton({ wanted = query.trim() }, enabled = query.isNotBlank() && !busySearch) { Text("Search subfolders too") }
-                    if (busySearch) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (busySearch) ScanBars()
                     found?.let { Text(if (it.size >= 500) "First 500 matches shown" else "${it.size} found", style = MaterialTheme.typography.bodySmall) }
                 }
                 clip?.let { c ->

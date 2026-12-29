@@ -58,9 +58,7 @@ private suspend fun macReleases(suffix: String): List<MacRelease> = withContext(
     }
     val all = load(suffix)
     val public = if (suffix.isEmpty()) emptySet() else load("").map { it.url }.toSet()
-    // Newer than Tahoe is for Apple silicon only, which this drive layout doesn't serve.
-    all.filter { it.url !in public && (it.version.substringBefore('.').toIntOrNull() ?: 0) <= LAST_INTEL_MACOS }
-        .sortedByDescending { it.date }
+    all.filter { it.url !in public }.sortedByDescending { it.date }
 }
 
 private fun download(r: MacRelease): String = try {
@@ -94,7 +92,7 @@ fun MacInstallerCard() {
                     finally { busy = false }
                 }
             }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Show installers") }
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (busy) ScanBars()
             if (status.isNotEmpty()) Text(status)
             DownloadsCard(installers = true) // progress, Pause and Resume, next to the list that started it
             list.forEach { r ->
@@ -102,7 +100,7 @@ fun MacInstallerCard() {
                     Text("macOS ${r.version} (${r.build})\n${r.date}  ${human(r.size)}")
                 }
             }
-            Text("Full installers for macOS 11 to 26 (Tahoe, the last for Intel Macs), from Apple. Once downloaded, the installer below is created with no internet.",
+            Text("Full installers for macOS 11 and later, from Apple. Once downloaded, the installer below is created with no internet.",
                 style = MaterialTheme.typography.bodySmall)
         }
     }
