@@ -211,12 +211,16 @@ private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Bool
     val imgview = "${Drivers.nativeDir}/${Drivers.IMGVIEW_LIB}"
     // Bundled FUSE driver, tried only after the kernel attempts. Source is the loop device if one was attached,
     // otherwise an imgview file that exposes the same byte range.
-    val drivers = Drivers.forTypes(types.split(" "))
+    // The writing driver goes first when writing was asked for; if it fails, the read-only one still opens the volume.
+    val names = types.split(" ")
+    val writer = if (!ro && "hfsplus" in names) Drivers.forTypes(listOf("hfsplus-rw")) else emptyList()
+    val drivers = writer + Drivers.forTypes(names)
     val attempts = drivers.joinToString("\n") { d ->
         val bin = "${Drivers.nativeDir}/${d.libName}"
         """
-        ${q(bin)} ${d.args(ro)} ${if (visible) d.shared else ""} "@SRC" ${q(mp)} >/data/local/tmp/imgmounter.err 2>&1
-        sleep 1
+        ${q(bin)} ${d.args(ro)} ${if (visible) d.shared else ""} "@SRC" ${q(mp)} >/data/local/tmp/imgmounter.err 2>&1 ${if (d.fs == "hfsplus-rw") "&" else ""}
+        # A driver can need a while to read a large volume, so keep looking for up to 15 seconds.
+        for I in @(seq 1 30); do grep -q ' ${mp} ' /proc/mounts && break; sleep 0.5; done
         if grep -q ' ${mp} ' /proc/mounts; then
           ${binds}
           echo "Mounted with the bundled ${d.title} driver at ${disp(mp)}"

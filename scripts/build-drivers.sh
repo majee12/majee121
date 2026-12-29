@@ -363,7 +363,46 @@ build_hfsedit() {
   check_flags "$WORK/hfsedit" "usage" && install_lib "$WORK/hfsedit" libhfsedit.so
 }
 
-for d in build_hfsedit build_imgview build_ntfs3g build_mkntfs build_fuse2fs build_exfat build_hfsfuse build_apfsfuse build_udffuse build_mkapfs; do
+# --- lklfuse: the Linux kernel's own HFS+ code built as a program (Linux Kernel Library), for read-write Mac volumes on
+# phones whose kernel has no HFS+. It is a static glibc Linux binary, not an NDK one: that is how LKL is normally built,
+# and a static binary only needs the phone's system calls.
+build_lklfuse() {
+  local cross="" host="" d="$WORK/lkl" gnu="$WORK/gnu"
+  [ "$ABI" = arm64-v8a ] && { cross=aarch64-linux-gnu-; host=aarch64-linux-gnu; }
+  sudo apt-get install -y bc bison flex libelf-dev ${host:+gcc-$host libc6-dev-arm64-cross binutils-$host} || return 1
+  (
+    # The NDK settings exported above must not leak into this build.
+    unset CC CXX AR RANLIB CFLAGS LDFLAGS PKG_CONFIG_PATH
+    set -e
+    rm -rf "$WORK/fuse-gnu" "$gnu"
+    git clone --depth 1 --branch fuse-3.16.2 https://github.com/libfuse/libfuse.git "$WORK/fuse-gnu"
+    cross_file=""
+    if [ -n "$host" ]; then
+      printf '%s\n' '[binaries]' "c = '${cross}gcc'" "ar = '${cross}ar'" "strip = '${cross}strip'" \
+        '[host_machine]' "system = 'linux'" "cpu_family = 'aarch64'" "cpu = 'aarch64'" "endian = 'little'" >"$WORK/cross-gnu.txt"
+      cross_file="--cross-file $WORK/cross-gnu.txt"
+    fi
+    cd "$WORK/fuse-gnu"
+    meson setup build $cross_file --prefix="$gnu" --libdir=lib --default-library=static --buildtype=release -Dexamples=false -Dutils=false
+    meson compile -C build
+    meson install -C build || true   # it may fail only on the system files it cannot set up without root
+    [ -f "$gnu/lib/libfuse3.a" ]
+    [ -d "$d/.git" ] || git clone --depth 1 https://github.com/lkl/linux.git "$d"
+    cd "$d"
+    echo "lkl commit: $(git rev-parse HEAD)"
+    printf 'CONFIG_HFS_FS=y\nCONFIG_HFSPLUS_FS=y\nCONFIG_NLS_UTF8=y\n' >>arch/lkl/configs/defconfig
+    # -k: the other example programs may want libraries that are not here; only the kernel library matters.
+    make -k -C tools/lkl -j"$JOBS" CROSS_COMPILE="$cross" || true
+    lib="$(find "$d/tools/lkl" -name liblkl.a | head -1)"
+    [ -n "$lib" ]
+    "${cross}gcc" -O2 -static -D_FILE_OFFSET_BITS=64 -Itools/lkl/include -I"$gnu/include" -I"$gnu/include/fuse3" \
+      tools/lkl/lklfuse.c -Wl,--whole-archive "$lib" -Wl,--no-whole-archive "$gnu/lib/libfuse3.a" -lpthread -lrt -ldl -o "$WORK/lklfuse"
+    grep -aq hfsplus "$WORK/lklfuse"
+  ) >"$WORK/lklfuse.log" 2>&1 || { tail -n 80 "$WORK/lklfuse.log"; return 1; }
+  check_flags "$WORK/lklfuse" "lklfuse" && install_lib "$WORK/lklfuse" liblklfuse.so
+}
+
+for d in build_lklfuse build_hfsedit build_imgview build_ntfs3g build_mkntfs build_fuse2fs build_exfat build_hfsfuse build_apfsfuse build_udffuse build_mkapfs; do
   $d || echo "::warning::$d failed (see $WORK/*.log); skipped"
 done
 # --- direct Windows install: our BCD writer, and wimlib linked against the libntfs-3g that mkntfs built
