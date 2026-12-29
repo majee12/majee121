@@ -130,16 +130,11 @@ fun FloatingTasks() {
     }
 }
 
-/** The minimized job: a progress ring with what it is doing. Drag to move, tap to open. */
+/** The minimized job: a small signal panel with what it is doing. Drag to move, tap to open. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Bubble(t: FloatTask) {
-    val cs = MaterialTheme.colorScheme
     var drag by remember { mutableStateOf(Offset.Zero) }
-    val ring by animateFloatAsState(t.fraction.coerceIn(0f, 1f), tween(600), label = "ring")
-    val pulse by rememberInfiniteTransition(label = "pulse").animateFloat(
-        1f, 1.03f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "scale"
-    )
     AnimatedVisibility(
         visible = !t.expanded,
         enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
@@ -147,28 +142,13 @@ private fun Bubble(t: FloatTask) {
     ) {
         Surface(
             onClick = { if (t.done) Floating.tasks.remove(t) else t.expanded = true },
-            color = if (t.done) cs.tertiaryContainer else cs.primaryContainer, shape = CircleShape, shadowElevation = 8.dp,
+            color = SignalScreen, shape = RoundedCornerShape(14.dp), shadowElevation = 8.dp,
             modifier = Modifier.offset { IntOffset(drag.x.roundToInt(), drag.y.roundToInt()) }
-                .graphicsLayer { if (!t.done) { scaleX = pulse; scaleY = pulse } }
                 .pointerInput(Unit) { detectDragGestures { change, amount -> change.consume(); drag += amount } }
         ) {
-            Row(Modifier.padding(8.dp).padding(end = 14.dp).animateContentSize(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
-                    if (t.done) Icon(Ic.Check, null, Modifier.size(28.dp))
-                    else {
-                        if (t.fraction >= 0f) CircularProgressIndicator(progress = { ring }, modifier = Modifier.fillMaxSize(), strokeWidth = 5.dp)
-                        else CircularProgressIndicator(Modifier.fillMaxSize(), strokeWidth = 5.dp)
-                        if (t.fraction >= 0f) Text("${(t.fraction * 100).toInt()}%", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        else Icon(Ic.Disc, null, Modifier.size(24.dp))
-                    }
-                }
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.widthIn(max = 170.dp)) {
-                    Text(t.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(if (t.done) "Ended. See its screen" else t.label, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (!t.done && Floating.tasks.count { !it.done } == 1 && Live.speed.isNotEmpty()) Text(Live.speed, style = MaterialTheme.typography.labelSmall)
-                }
-            }
+            val alone = Floating.tasks.count { !it.done } == 1
+            val speed = if (alone && Live.speed.isNotEmpty()) Live.speed + " · " else ""
+            SignalBubble(t.title, if (t.done) "Ended. See its screen" else speed + t.label, t.fraction, t.done)
         }
     }
 }
@@ -206,14 +186,11 @@ private fun FullProgress(task: FloatTask, seconds: Long) {
                 }
                 Surface(color = cs.surfaceContainerLow, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        if (fraction >= 0f) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("${(fraction * 100).toInt().coerceIn(1, 100)}%", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = cs.primary)
-                            if (alone) Text(Live.speed, style = MaterialTheme.typography.titleSmall)
-                        }
                         SignalPanel(fraction)
                         Text(label.ifEmpty { "Working…" }, style = MaterialTheme.typography.titleMedium)
                         if (alone && Live.done > 0) Text(
-                            human(Live.done) + if (Live.total > 0) " of " + human(Live.total) else " done",
+                            human(Live.done) + (if (Live.total > 0) " of " + human(Live.total) else " done") +
+                                if (Live.speed.isNotEmpty()) " · " + Live.speed else "",
                             style = MaterialTheme.typography.bodyMedium
                         )
                         val left = if (alone && Live.total > Live.done && Live.rate > 0) ((Live.total - Live.done) / Live.rate).toLong() else -1L
