@@ -394,6 +394,15 @@ build_lklfuse() {
     cd "$d"
     echo "lkl commit: $(git rev-parse HEAD)"
     printf 'CONFIG_HFS_FS=y\nCONFIG_HFSPLUS_FS=y\nCONFIG_NLS_UTF8=y\n' >>arch/lkl/configs/defconfig
+    # zstd's AVX2 block includes immintrin.h even with ZSTD_NO_INTRINSICS, and a kernel build has no such header.
+    # On x86_64 its "#if" is switched off, which leaves the plain C version.
+    z=lib/zstd/compress/zstd_compress.c
+    line="$(grep -n '^#[[:space:]]*include <immintrin.h>' "$z" | head -1 | cut -d: -f1 || true)"
+    if [ -z "$cross" ] && [ -n "$line" ]; then
+      at="$(head -n "$line" "$z" | grep -n '^#[[:space:]]*if' | tail -1 | cut -d: -f1)"
+      sed -i "${at}s/.*/#if 0 \/* no immintrin.h here *\//" "$z"
+      echo "switched off the AVX2 block at line $at of $z"
+    fi
     # -k: the other example programs may want libraries that are not here; only the kernel library matters.
     make -k -C tools/lkl -j"$JOBS" CROSS_COMPILE="$cross" $extra || true
     lib="$(find "$d/tools/lkl" -name liblkl.a | head -1)"
