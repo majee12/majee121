@@ -25,6 +25,10 @@ object Prefs {
     var folderSizes by mutableStateOf(true)
     var writable by mutableStateOf(false)
     var keepRunning by mutableStateOf(false)
+    var panelLook by mutableStateOf("signal")
+    var bubbleLook by mutableStateOf("signal")
+    var bubbleSize by mutableStateOf(1)     // small, normal, large
+    var bubbleOpacity by mutableStateOf(1f)
 
     fun load(ctx: Context) {
         val p = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
@@ -40,13 +44,18 @@ object Prefs {
         folderSizes = p.getBoolean("folder_sizes_v2", true)
         writable = p.getBoolean("writable", false)
         keepRunning = p.getBoolean("keep_running", false)
+        panelLook = p.getString("panel_look", "signal") ?: "signal"
+        bubbleLook = p.getString("bubble_look", "signal") ?: "signal"
+        bubbleSize = p.getInt("bubble_size", 1)
+        bubbleOpacity = p.getFloat("bubble_opacity", 1f)
     }
 
     fun save() {
         store?.edit()?.putString("theme", theme)?.putBoolean("dynamic", dynamicColor)?.putBoolean("black", black)
             ?.putBoolean("hidden", showHidden)?.putBoolean("folders_first", foldersFirst)?.putString("sort_key", sortKey)?.putBoolean("sort_desc", sortDesc)
             ?.putBoolean("folder_sizes_v2", folderSizes)?.putBoolean("writable", writable)
-            ?.putBoolean("keep_running", keepRunning)?.apply()
+            ?.putBoolean("keep_running", keepRunning)?.putString("panel_look", panelLook)?.putString("bubble_look", bubbleLook)
+            ?.putInt("bubble_size", bubbleSize)?.putFloat("bubble_opacity", bubbleOpacity)?.apply()
     }
 }
 
@@ -56,6 +65,34 @@ private fun Toggle(title: String, on: Boolean, set: (Boolean) -> Unit) {
         Text(title, Modifier.weight(1f))
         Switch(on, { set(it); Prefs.save() })
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LookChips(chosen: String, set: (String) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        LOOK_CHOICES.forEach { (id, name) -> PopChip(chosen == id, { set(id); Prefs.save() }, { Text(name) }) }
+    }
+}
+
+@Composable
+private fun LookSettings() {
+    Text("Progress bar", style = MaterialTheme.typography.titleSmall)
+    LookChips(Prefs.panelLook) { Prefs.panelLook = it }
+    SignalPanel(0.62f, Modifier.padding(vertical = 8.dp))
+    Text("Floating bar", style = MaterialTheme.typography.titleSmall)
+    LookChips(Prefs.bubbleLook) { Prefs.bubbleLook = it }
+    // A coloured backing shows how see-through the chosen look is.
+    Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.medium, modifier = Modifier.padding(vertical = 8.dp)) {
+        Box(Modifier.padding(10.dp)) { SignalBubble("Applying Windows", "42 MB/s · install.wim", 0.62f, false) }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("Small", "Normal", "Large").forEachIndexed { i, name ->
+            PopChip(Prefs.bubbleSize == i, { Prefs.bubbleSize = i; Prefs.save() }, { Text(name) })
+        }
+    }
+    Text("Floating bar background: ${(Prefs.bubbleOpacity * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+    Slider(Prefs.bubbleOpacity, { Prefs.bubbleOpacity = it }, valueRange = 0.2f..1f, onValueChangeFinished = { Prefs.save() })
 }
 
 @Composable
@@ -75,6 +112,8 @@ fun SettingsDialog(onClose: () -> Unit) {
                 }
                 Toggle("Wallpaper colors (Android 12+)", Prefs.dynamicColor) { Prefs.dynamicColor = it }
                 Toggle("Pure black in dark theme", Prefs.black) { Prefs.black = it }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                LookSettings()
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text("Files", style = MaterialTheme.typography.titleSmall)
                 Toggle("Show hidden files", Prefs.showHidden) { Prefs.showHidden = it }

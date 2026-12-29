@@ -7,18 +7,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.runtime.produceState
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -80,65 +74,33 @@ private fun DrawScope.wave(t: Float, spot: Float, count: Int, top: Float, height
     }
 }
 
-/** The panel on the progress screen. The red swell sits at [fraction]; while that is unknown it sweeps. */
+/** Time for the looks to move by. Only read while drawing, so the animation doesn't recompose anything. */
+@Composable
+private fun ticker(): State<Long> = produceState(0L) { while (true) withFrameMillis { value = it } }
+
+/** The panel on the progress screen, in the look chosen in Settings. */
 @Composable
 fun SignalPanel(fraction: Float, modifier: Modifier = Modifier) {
-    val phase = loop(1600)
-    val sweep = loop(2600)
+    val ctx = LocalContext.current
+    val look = lookOf(ctx, Prefs.panelLook)
+    val now = ticker()
     val known = fraction >= 0f
     val done = animateFloatAsState(fraction.coerceIn(0f, 1f), tween(600), label = "done")
-    Box(modifier.fillMaxWidth().height(80.dp).clip(RoundedCornerShape(18.dp)).background(Screen)) {
+    Box(modifier.fillMaxWidth().height(80.dp)) {
         Canvas(Modifier.matchParentSize()) {
-            val t = phase.value
-            val gap = 9.dp.toPx()
-            var y = gap
-            while (y < size.height) {
-                var x = gap
-                while (x < size.width) {
-                    drawCircle(Faint, 0.9.dp.toPx(), Offset(x, y))
-                    x += gap
-                }
-                y += gap
-            }
-            // Corner brackets.
-            val arm = 10.dp.toPx()
-            val inset = 6.dp.toPx()
-            val line = 1.5.dp.toPx()
-            for (cx in listOf(inset, size.width - inset)) for (cy in listOf(inset, size.height - inset)) {
-                val dx = if (cx == inset) arm else -arm
-                val dy = if (cy == inset) arm else -arm
-                drawLine(Calm, Offset(cx, cy), Offset(cx + dx, cy), line)
-                drawLine(Calm, Offset(cx, cy), Offset(cx, cy + dy), line)
-            }
-            val spot = if (known) done.value else bounce(sweep.value)
-            // Below the two labels along the top.
-            wave(t, spot, 41, size.height * 0.34f, size.height * 0.40f, 18.dp.toPx())
-            // The segmented bar along the bottom is the exact progress.
-            val segments = 32
-            val side = 18.dp.toPx()
-            val slot = (size.width - 2 * side) / segments
-            val barTop = size.height - 16.dp.toPx()
-            for (i in 0 until segments) {
-                val at = (i + 0.5f) / segments
-                val color = when {
-                    known && at <= done.value -> Calm
-                    !known && abs(at - spot) < 0.08f -> Hot
-                    else -> Faint
-                }
-                drawRect(color, Offset(side + i * slot, barTop), Size(slot * 0.7f, 5.dp.toPx()))
-            }
+            drawIntoCanvas { drawPanel(it.nativeCanvas, size.width, size.height, density, look, if (known) done.value else -1f, now.value) }
         }
         // The percentage sits across from RUNNING, on the same line.
         if (known) Text(
             "${(fraction * 100).toInt().coerceIn(1, 100)}%",
             Modifier.align(Alignment.TopStart).padding(horizontal = 18.dp, vertical = 8.dp),
-            color = Calm, fontSize = 16.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace
+            color = Color(look.calm), fontSize = 16.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace
         )
         Text(
             if (known) "● RUNNING" else "● SCANNING",
-            Modifier.align(Alignment.TopEnd).padding(horizontal = 12.dp, vertical = 10.dp).clip(RoundedCornerShape(50)).background(Calm)
-                .padding(horizontal = 10.dp, vertical = 2.dp),
-            color = Screen, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace
+            Modifier.align(Alignment.TopEnd).padding(horizontal = 12.dp, vertical = 10.dp).clip(RoundedCornerShape(50))
+                .background(Color(look.calm)).padding(horizontal = 10.dp, vertical = 2.dp),
+            color = Color(look.back).copy(alpha = 1f), fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace
         )
     }
 }
@@ -155,59 +117,17 @@ fun ScanBars(modifier: Modifier = Modifier) {
     }
 }
 
-internal val SignalScreen = Screen
-
-/** How far to each side of the red swell the writing takes its colour, as a share of the width. */
-private const val GLOW = 0.22f
-
-/**
- * The minimized job: the waveform runs faintly behind the writing. The writing stays put and takes the
- * waveform's colours, turning red where the swell passes under it.
- */
+/** The floating bar, in the look, size and strength chosen in Settings. */
 @Composable
 fun SignalBubble(title: String, text: String, fraction: Float, finished: Boolean) {
-    val phase = loop(1600)
-    val sweep = loop(2600)
-    val known = fraction >= 0f
-    val done = animateFloatAsState(fraction.coerceIn(0f, 1f), tween(600), label = "done")
-    fun spot() = if (known) done.value else bounce(sweep.value)
-    Box(Modifier.width(188.dp).height(50.dp)) {
-        if (!finished) {
-            Canvas(Modifier.matchParentSize().alpha(0.35f)) {
-                wave(phase.value, spot(), 27, 4.dp.toPx(), size.height - 12.dp.toPx(), 8.dp.toPx())
-            }
-            // The line along the bottom is the exact progress.
-            Canvas(Modifier.matchParentSize()) {
-                val side = 12.dp.toPx()
-                val y = size.height - 4.dp.toPx()
-                val width = size.width - 2 * side
-                drawRect(Faint, Offset(side, y), Size(width, 2.dp.toPx()))
-                if (known) drawRect(Calm, Offset(side, y), Size(width * done.value, 2.dp.toPx()))
-            }
-        }
-        Row(
-            Modifier.matchParentSize()
-                // Its own layer, so that the colours are painted onto the letters only.
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    val at = spot()
-                    val brush = if (finished) Brush.horizontalGradient(listOf(Calm, Calm))
-                    else Brush.horizontalGradient(listOf(Calm, Hot, Calm), (at - GLOW) * size.width, (at + GLOW) * size.width)
-                    drawRect(brush, blendMode = BlendMode.SrcIn)
-                }
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(text, color = Color.White, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Spacer(Modifier.width(8.dp))
-            Text(
-                if (finished) "✓" else if (known) "${(fraction * 100).toInt()}%" else "…",
-                color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace
-            )
+    val ctx = LocalContext.current
+    val look = lookOf(ctx, Prefs.bubbleLook)
+    val (w, h) = bubbleSize(Prefs.bubbleSize)
+    val opacity = Prefs.bubbleOpacity
+    val now = ticker()
+    Canvas(Modifier.width(w.dp).height(h.dp)) {
+        drawIntoCanvas {
+            drawBubble(it.nativeCanvas, size.width, size.height, density, look, opacity, title, text, fraction, finished, now.value)
         }
     }
 }

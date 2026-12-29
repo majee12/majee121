@@ -142,7 +142,7 @@ private fun Bubble(t: FloatTask) {
     ) {
         Surface(
             onClick = { if (t.done) Floating.tasks.remove(t) else t.expanded = true },
-            color = SignalScreen, shape = RoundedCornerShape(14.dp), shadowElevation = 8.dp,
+            color = androidx.compose.ui.graphics.Color.Transparent, shape = RoundedCornerShape(14.dp),
             modifier = Modifier.offset { IntOffset(drag.x.roundToInt(), drag.y.roundToInt()) }
                 .pointerInput(Unit) { detectDragGestures { change, amount -> change.consume(); drag += amount } }
         ) {
