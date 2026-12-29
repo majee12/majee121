@@ -55,7 +55,11 @@ fun copyScript(image: HfsImage): String {
     for ((source, block, size) in image.copies) {
         val name = q(source.substringAfterLast('/'))
         out.append("echo \"BASE $done\"; echo \"adding \"$name\n")
-        out.append("[ \"$(stat -c %s ${q(source)})\" = $size ] || fail \"A source file changed or is missing: \"$name\n")
+        // If a source isn't what was planned, say what was found and which installer file it is.
+        out.append("got=\$(stat -c %s ${q(source)} 2>/dev/null)\n")
+        out.append("[ \"\$got\" = $size ] || { sync; sleep 2; got=\$(stat -c %s ${q(source)} 2>/dev/null); }\n")
+        val list = q(source.substringBeforeLast('/') + "/manifest")
+        out.append("[ \"\$got\" = $size ] || fail \"\"$name\": planned $size bytes, found \${got:-no file}. It is \$(grep -F ${q(source + "\t")} $list | cut -f2)\"\n")
         val dd = "dd if=${q(source)} of=\$d bs=1048576 oflag=seek_bytes seek=${block * 4096} conv=notrunc"
         // track reports once a second, which would slow down thousands of small files.
         out.append(if (size > (64L shl 20)) "track $dd" else dd).append(" 2>/dev/null || fail \"Could not copy \"$name\n")

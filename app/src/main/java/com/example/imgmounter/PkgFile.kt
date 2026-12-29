@@ -17,10 +17,8 @@ fun pkgFolder(name: String) = name.dropLast(4) + "_pkg"
 private fun startsWith(f: File, vararg magic: Int): Boolean = f.inputStream().use { i -> magic.all { i.read() == it } }
 
 /** pbzx: "pbzx", 8 bytes of flags, then chunks of (full size, stored size, data). A chunk is either XZ or stored as is. */
-internal fun unpbzx(src: File, out: OutputStream, start: Long = 0) {
+private fun unpbzx(src: File, out: OutputStream) {
     DataInputStream(src.inputStream().buffered()).use { input ->
-        var skipped = 0L
-        while (skipped < start) skipped += input.skip(start - skipped).takeIf { it > 0 } ?: throw IOException("the file is cut short")
         input.readFully(ByteArray(4))
         input.readLong()
         while (true) {

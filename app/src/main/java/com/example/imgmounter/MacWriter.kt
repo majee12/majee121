@@ -20,11 +20,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// Builds an offline installer: Apple's BaseSystem volume, grown, with the installer app added.
+// Builds an offline installer. Big Sur and newer use InstallMedia.kt; older ones grow Apple's BaseSystem volume.
 
 private val APP_NAME = Regex("Install [^/]+\\.app")
 private const val GPT_HFS = "48465300-0000-11AA-AA11-00306543ECAC"
-private const val GPT_APFS = "7C3457EF-0000-11AA-AA11-00306543ECAC"
 
 /** Run in the Mac's startup system: copies the installer to the chosen disk and opens it. */
 private val START_SCRIPT = """
@@ -154,17 +153,17 @@ private suspend fun writeInstaller(
             ?.takeIf { !File(it, "SharedSupport.dmg").isFile && !File(it, "BaseSystem.dmg").isFile }
             ?.let { File(it, "InstallESD.dmg") }
         val legacy = esdInApp ?: picked?.takeIf { isLegacyInstaller(it) }
-        // Big Sur and newer: a downloaded startup system, so it needn't be dug out of the installer.
-        val major = installerMajor(picked?.name ?: "")
+        // Refuse early when the file name already shows an Apple silicon release. The version is checked
+        // again against the installer's own files, because a name may not carry it.
+        val named = installerMajor(picked?.name ?: "")
         val modernApp = appDir != null && File(appDir, "Contents/SharedSupport/SharedSupport.dmg").isFile
-        val recovery = if (legacy == null && (isPkgFile || modernApp)) findRecovery(downloads(), major) else null
-        if (recovery != null) {
-            step("Checking the startup system")
-            if (!appleImageIntact(recovery, File(recovery.parentFile, "BaseSystem.chunklist")))
-                return@withContext "Failed: the downloaded startup system is damaged. Download it again. Nothing was erased"
-        }
+        if (legacy == null && named != null && named > LAST_INTEL_MACOS)
+            return@withContext "Failed: macOS $named runs only on Apple silicon. Tahoe (26) is the last for Intel Macs. Nothing was erased"
+        // Big Sur and newer are laid out as createinstallmedia does it: one volume that boots into the installer.
+        val media = legacy == null && (isPkgFile || modernApp)
         val need = if (legacy != null) legacy.length() * 3 + (3L shl 30)
-            else if (recovery != null && isPkgFile) picked!!.length() * (if (usb == null) 2 else 1) + (3L shl 30)
+            else if (media && isPkgFile) picked!!.length() * 2 + (5L shl 30)
+            else if (media) File(appDir, "Contents/SharedSupport/SharedSupport.dmg").length() * 2 + (5L shl 30)
             else if (isPkgFile) picked!!.length() * 3 + (5L shl 30) else 9L shl 30
         if (work.usableSpace < need) return@withContext "Failed: free at least ${human(need)} on the phone first"
 
@@ -175,6 +174,8 @@ private suspend fun writeInstaller(
         val baseDmg: File
         var appBytes = 0L
         var removals = emptyList<String>()
+        val boot = File(work, "boot")
+        var chunklist: File? = null
 
         /** Unpacks the installer app from the package's Payload. */
         suspend fun unpackPackage(file: File): File? {
@@ -202,23 +203,70 @@ private suspend fun writeInstaller(
                 ?: throw IOException("$pattern wasn't found in ${archive.name} (code $code) ${out.takeLast(200)}")
         }
 
-        /** Big Sur's installer carries BaseSystem.dmg whole; later ones carry it as a compressed "patch". */
-        suspend fun zipBaseSystem(zip: File): File {
-            try {
-                return take(zip, "BaseSystem.dmg", "basesystem")
+        /** Only Big Sur's installer still carries a whole BaseSystem.dmg; later ones hold a patch. */
+        suspend fun zipBaseSystem(zip: File): File = try {
+            take(zip, "BaseSystem.dmg", "basesystem")
+        } catch (e: IOException) {
+            throw IOException("this installer has no ready-made startup system. Download it in the Startup system card")
+        }
+
+        /** Takes the boot files, and the startup system if none was downloaded, out of SharedSupport.dmg. */
+        suspend fun mediaParts(support: File): File {
+            step("Opening SharedSupport.dmg")
+            val zip = take(support, "*.zip", "zip")
+            step("Taking the boot files out of the installer")
+            val paths = MEDIA_ZIP_PATHS.joinToString(" ") { q(it) }
+            val (code, out) = run7z("${q(sevenZip)} x -y -bb1 -bsp1 -o${q(realPath(boot.path))} ${q(realPath(zip.path))} $paths", progress)
+            if (code != 0) throw IOException("the boot files could not be unpacked (code $code) ${out.takeLast(200)}")
+            // The startup system must be the same macOS as the installer.
+            val major = systemMajor(File(boot, MEDIA_VERSION_PATH))
+                ?: throw IOException("the installer doesn't say which macOS it is")
+            if (major > LAST_INTEL_MACOS)
+                throw IOException("macOS $major runs only on Apple silicon. Tahoe (26) is the last for Intel Macs. Nothing was erased")
+            /** The startup system out of the installer itself, or null with the reason in [why]. */
+            var why = ""
+            suspend fun rebuilt(): File? = try {
+                val patch = take(zip, BASE_PATCH_PATH, "patch")
+                val list = take(zip, BASE_LIST_PATH, "chunklist")
+                val size = chunklistSize(list) ?: throw IOException("its checksum list can't be read")
+                if (work.usableSpace < size + (1L shl 30)) throw IOException("there isn't enough free space on the phone")
+                step("Rebuilding the startup system")
+                val image = File(work, "BaseSystem.dmg")
+                unpackReplacementPatch(patch, image, size, { !running.isActive }) { done ->
+                    Live.bytes(done, size); progress(done.toFloat() / size)
+                }
+                patch.delete()
+                step("Checking the startup system")
+                if (!matchesChunklist(image, list) {}) throw IOException("the result doesn't match Apple's checksums")
+                chunklist = list
+                image
             } catch (e: IOException) {
-                // Not there: unpack it from the patch.
+                running.ensureActive()
+                why = e.message ?: "unknown error"
+                File(work, "patch").deleteRecursively(); File(work, "BaseSystem.dmg").delete()
+                null
             }
-            val patch = take(zip, "x86_64BaseSystem.dmg", "basepatch")
-            val dmg = File(work, "BaseSystem.dmg")
-            step("Unpacking the startup system")
-            try {
-                unpackBaseSystemPatch(patch, dmg) { running.ensureActive(); progress(it) }
-            } catch (e: IOException) {
-                throw IOException("${e.message}. Download the startup system in the Startup system card instead")
+
+            /** A startup system downloaded earlier, for when the installer's own can't be used. */
+            fun downloaded(): File? {
+                val image = findRecovery(downloads(), major) ?: return null
+                step("Checking the downloaded startup system")
+                val list = File(image.parentFile, "BaseSystem.chunklist")
+                if (!appleImageIntact(image, list))
+                    throw IOException("the downloaded startup system is damaged. Download it again. Nothing was erased")
+                chunklist = list
+                return image
             }
-            patch.delete()
-            return dmg
+
+            // Only Big Sur carries a whole BaseSystem.dmg; later ones are rebuilt from the installer's patch.
+            val base = if (major >= 12) rebuilt() ?: downloaded()
+                ?: throw IOException("the startup system couldn't be taken from this installer: $why. " +
+                    "Download $major in the Startup system card and try again. Nothing was erased")
+            else downloaded() ?: zipBaseSystem(zip).also {
+                chunklist = try { take(zip, "BaseSystem.chunklist", "chunklist") } catch (e: IOException) { null }
+            }
+            zip.delete()
+            return base
         }
 
         if (legacy != null) {
@@ -235,11 +283,7 @@ private suspend fun writeInstaller(
             appBytes = files.bytes
             val inside = File(appDir, files.support)
             val support = File(inside, "SharedSupport.dmg")
-            baseDmg = if (recovery != null) recovery else if (support.isFile) {
-                step("Finding the startup system inside SharedSupport.dmg")
-                val zip = take(support, "*.zip", "zip")
-                zipBaseSystem(zip).also { zip.delete() }
-            } else File(inside, "BaseSystem.dmg")
+            baseDmg = if (support.isFile) mediaParts(support) else File(inside, "BaseSystem.dmg")
         } else if (picked == null) {
             val dir = src ?: return@withContext "Failed: choose a .pkg or .dmg file first"
             step("Checking the downloaded files")
@@ -257,52 +301,47 @@ private suspend fun writeInstaller(
             step("Unpacking the package. This takes a long time.")
             val support = unpackPackage(picked)
                 ?: return@withContext "Failed: this package has no SharedSupport.dmg. Choose InstallAssistant.pkg (Big Sur or newer)"
-            baseDmg = recovery ?: run {
-                step("Finding the startup system inside SharedSupport.dmg")
-                val zip = take(support, "*.zip", "zip")
-                zipBaseSystem(zip).also { zip.delete() }
-            }
+            baseDmg = mediaParts(support)
             shared = listOf("SharedSupport.dmg" to support)
         } else {
             if (picked.name.equals("SharedSupport.dmg", true)) return@withContext "Failed: SharedSupport.dmg can't start a Mac. Choose InstallAssistant.pkg"
             baseDmg = picked
         }
 
-        step("Unpacking ${baseDmg.name}")
         val base = File(work, "base.img")
-        RandomAccessFile(baseDmg, "r").use { raf ->
-            val compressed = raf.length() >= 512 && run { raf.seek(raf.length() - 512); raf.readInt() == 0x6B6F6C79 }
-            if (compressed) {
-                val sink = FileSink(base.path, 0L)
-                try {
-                    val udif = parseUdif(raf)
-                    val size = udif.totalSectors * 512
-                    udifConvert(raf, udif, sink, { !running.isActive }) { done ->
-                        Live.bytes(done, size); Live.add(baseDmg.name)
-                        if (size > 0) progress(done.toFloat() / size)
-                    }
-                    sink.finish()
-                } catch (e: IOException) {
-                    if (e.message?.contains("LZFSE") != true) throw e
-                    // 7-Zip reads LZFSE. It gives the volumes on their own, and the largest is the startup system.
-                    val dir = File(work, "volumes")
-                    val (code, out) = run7z("${q(sevenZip)} x -y -bb1 -bsp1 -tdmg -o${q(realPath(dir.path))} ${q(realPath(baseDmg.path))}", progress)
-                    val volume = dir.listFiles()?.maxByOrNull { it.length() }
-                        ?: throw IOException("7-Zip could not unpack ${baseDmg.name} (code $code) ${out.takeLast(200)}")
-                    sink.close()
-                    base.delete()
-                    if (!volume.renameTo(base)) throw IOException("Can't move the startup system")
-                } finally { sink.close() }
-            } else baseDmg.copyTo(base)
+        // The new layout keeps the startup system as it is, a file on the volume. Older ones copy its contents.
+        val hfs = if (media) Part("Installer", 0, 0, "hfsplus") else {
+            step("Unpacking ${baseDmg.name}")
+            RandomAccessFile(baseDmg, "r").use { raf ->
+                val compressed = raf.length() >= 512 && run { raf.seek(raf.length() - 512); raf.readInt() == 0x6B6F6C79 }
+                if (compressed) {
+                    val sink = FileSink(base.path, 0L)
+                    try {
+                        val udif = parseUdif(raf)
+                        val size = udif.totalSectors * 512
+                        udifConvert(raf, udif, sink, { !running.isActive }) { done ->
+                            Live.bytes(done, size); Live.add(baseDmg.name)
+                            if (size > 0) progress(done.toFloat() / size)
+                        }
+                        sink.finish()
+                    } catch (e: IOException) {
+                        if (e.message?.contains("LZFSE") != true) throw e
+                        // 7-Zip reads LZFSE. It gives the volumes on their own, and the largest is the startup system.
+                        val dir = File(work, "volumes")
+                        val (code, out) = run7z("${q(sevenZip)} x -y -bb1 -bsp1 -tdmg -o${q(realPath(dir.path))} ${q(realPath(baseDmg.path))}", progress)
+                        val volume = dir.listFiles()?.maxByOrNull { it.length() }
+                            ?: throw IOException("7-Zip could not unpack ${baseDmg.name} (code $code) ${out.takeLast(200)}")
+                        sink.close()
+                        base.delete()
+                        if (!volume.renameTo(base)) throw IOException("Can't move the startup system")
+                    } finally { sink.close() }
+                } else baseDmg.copyTo(base)
+            }
+            val parts = parsePartitions(base.path)
+            parts.firstOrNull { it.fs == "hfsplus" }
+                ?: Part("Whole disk", 0, base.length(), detectFs(base.path, 0)).takeIf { parts.isEmpty() && it.fs == "hfsplus" }
+                ?: return@withContext "Failed: ${baseDmg.name} has no startup volume this can use"
         }
-        // Big Sur and newer: Apple's startup system is copied untouched to its own partition, because it may be APFS.
-        // The installer app goes on a second volume and is started from the startup system.
-        val twoParts = legacy == null && (isPkgFile || appDir?.let { File(it, "Contents/SharedSupport/SharedSupport.dmg").isFile } == true)
-        val usable = if (twoParts) setOf("hfsplus", "apfs") else setOf("hfsplus")
-        val parts = parsePartitions(base.path)
-        val hfs = parts.firstOrNull { it.fs in usable }
-            ?: Part("Whole disk", 0, base.length(), detectFs(base.path, 0)).takeIf { parts.isEmpty() && it.fs in usable }
-            ?: return@withContext "Failed: ${baseDmg.name} has no startup volume this can use"
 
         val top = "/$app/Contents/SharedSupport"
         // Parent folders first, each listed once.
@@ -319,49 +358,48 @@ private suspend fun writeInstaller(
             shared.map { (name, f) -> "F\t$top/$name\t${realPath(f.path)}\t420" }
         val manifest = File(work, "manifest").apply { writeText(lines.joinToString("\n", postfix = "\n")) }
 
-        // Every installer with an app can be opened from Terminal, so installing never depends on a download.
-        if (app != null) {
+        if (media) {
+            val name = app ?: return@withContext "Failed: no installer app was found. Nothing was erased"
+            manifest.appendText(mediaLines(boot, baseDmg, chunklist, name, work).joinToString("\n", postfix = "\n"))
+        } else if (app != null) {
+            // Every older installer can be opened from Terminal, so installing never depends on a download.
             val start = File(work, "start.command").apply { writeText(START_SCRIPT) }
             manifest.appendText("F\t/start.command\t${realPath(start.path)}\t493\n")
         }
 
-        // Layout: GPT, a 200 MB EFI partition, then the installer volume (after Apple's startup system, if separate).
+        // Layout: GPT, a 200 MB EFI partition, then the installer volume.
         val espStart = 2048L
         val espSectors = 409600L
-        val sysStart = espStart + espSectors
-        val sysSectors = if (twoParts) (hfs.size + 1048575) / 1048576 * 2048 else 0L
-        val hfsStart = sysStart + sysSectors
-        val content = appBytes + shared.sumOf { it.second.length() } + if (twoParts) 0L else hfs.size
+        val hfsStart = espStart + espSectors
+        val allLines = manifest.readLines()
+        val content = if (media) allLines.filter { it.startsWith("F\t") }.sumOf { File(disp(it.split('\t')[2])).length() }
+            else appBytes + shared.sumOf { it.second.length() } + hfs.size
+        val label = if (media) app!!.removeSuffix(".app") else "Install macOS"
         val wanted = (content + (1L shl 30)) / 512 / 2048 * 2048
         val disk = usb?.sectors ?: (hfsStart + wanted + 2048)
         val hfsSectors = (disk - 34 - hfsStart) / 2048 * 2048
-        if (hfsSectors < wanted) return@withContext "Failed: the drive is too small. Use ${if (twoParts) "32" else "16"} GB or more"
+        if (hfsSectors < wanted) return@withContext "Failed: the drive is too small. Use ${if (media) "32" else "16"} GB or more"
         if (usb == null && File(image).exists()) return@withContext "Failed: $image already exists. Choose another name"
         val layout = mutableListOf(GptPart(GPT_ESP, espStart, espSectors, "EFI"))
-        if (twoParts) layout.add(GptPart(if (hfs.fs == "apfs") GPT_APFS else GPT_HFS, sysStart, sysSectors, "macOS Base System"))
-        layout.add(GptPart(GPT_HFS, hfsStart, hfsSectors, if (twoParts) "InstallData" else "Install macOS"))
+        layout.add(GptPart(GPT_HFS, hfsStart, hfsSectors, label))
         val (head, tail) = gptLayoutN(layout, disk)
         val headFile = File(work, "head").apply { writeBytes(head) }
         val tailFile = File(work, "tail").apply { writeBytes(tail) }
 
         val target = usb?.path ?: realPath(image)
-        // The volume that receives the installer: a new empty one, or the copy of Apple's startup system.
+        // The volume is either built complete here, or starts as a copy of the startup system and is added to.
         val copySystem = "track dd if=${q(base.path)} of=${'$'}d bs=1048576 iflag=skip_bytes,count_bytes skip=${hfs.offset} count=${hfs.size} 2>/dev/null || fail 'Could not copy BaseSystem'"
-        val fillVolume = if (!twoParts) copySystem else {
+        val fillVolume = if (!media) copySystem else {
             val bytes = hfsSectors * 512
             report("Laying out the installer volume")
             // Built with all the files in it. Adding them afterwards failed with "BTree inconsistent".
-            val volume = buildInstallVolume(manifest.readLines(), (bytes / 4096).toInt(), work)
+            val volume = buildInstallVolume(allLines, (bytes / 4096).toInt(), work, label)
             File(work, "copy.sh").writeText(copyScript(volume))
             val first = File(work, "data-head").apply { writeBytes(volume.head) }
             val last = File(work, "data-alt").apply { writeBytes(volume.alt) }
-            "dd if=${q(first.path)} of=${'$'}d bs=4096 conv=notrunc 2>/dev/null || fail 'Could not format the data volume'\n" +
-                "dd if=${q(last.path)} of=${'$'}d bs=512 seek=${(bytes - 1024) / 512} conv=notrunc 2>/dev/null || fail 'Could not format the data volume'"
+            "dd if=${q(first.path)} of=${'$'}d bs=4096 conv=notrunc 2>/dev/null || fail 'Could not format the installer volume'\n" +
+                "dd if=${q(last.path)} of=${'$'}d bs=512 seek=${(bytes - 1024) / 512} conv=notrunc 2>/dev/null || fail 'Could not format the installer volume'"
         }
-        val systemCopy = if (!twoParts) ":" else
-            "d=${'$'}(losetup -f); losetup -o ${sysStart * 512} -S ${sysSectors * 512} ${'$'}d ${q(target)} || fail 'No loop device'\n" +
-                copySystem + "\nsync; losetup -d ${'$'}d; d="
-
         if (usb != null) releaseTarget(usb.path, usb)?.let { return@withContext "Failed: $it" }
         step("Writing the installer. This takes a long time; don't unplug anything.")
         val prepare = if (usb == null) "truncate -s ${disk * 512} ${q(target)} || fail 'Could not create the image (FAT32 storage cannot hold it)'"
@@ -385,20 +423,18 @@ private suspend fun writeInstaller(
             "e=${'$'}(losetup -f); losetup -o ${espStart * 512} -S ${espSectors * 512} ${'$'}e ${q(target)} || fail 'No loop device'",
             "newfs_msdos -F 32 -L EFI ${'$'}e >/dev/null 2>&1",
             "losetup -d ${'$'}e; e=",
-            if (twoParts) "echo 'STEP Copying the Apple startup system'" else ":",
-            systemCopy,
             "d=${'$'}(losetup -f); losetup -o ${hfsStart * 512} -S ${hfsSectors * 512} ${'$'}d ${q(target)} || fail 'No loop device'",
-            if (twoParts) "echo 'STEP Formatting the data volume'" else "echo 'STEP Copying the startup system'",
+            if (media) "echo 'STEP Formatting the installer volume'" else "echo 'STEP Copying the startup system'",
             fillVolume,
             "echo 'STEP Adding the installer files'",
-            if (twoParts) ". ${q(File(work, "copy.sh").path)}"
+            if (media) ". ${q(File(work, "copy.sh").path)}"
             else "track ${q(tool)} ${'$'}d ${hfsSectors * 512} ${q(manifest.path)} 2>&1 || fail 'Could not add the installer files'",
             "echo 'STEP Saving everything to the drive. This can take several minutes'",
             "sync; losetup -d ${'$'}d",
             "echo OK"
         ).joinToString("\n")
         // Progress by bytes: hfsedit names each file as it starts it.
-        val sizes = lines.filter { it.startsWith("F\t") }.map { it.split('\t') }.associate { it[1] to File(disp(it[2])).length() }
+        val sizes = allLines.filter { it.startsWith("F\t") }.map { it.split('\t') }.associate { it[1] to File(disp(it[2])).length() }
         val total = sizes.values.sum().coerceAtLeast(1)
         var expected = 0L
         var copiedBefore = 0L
@@ -439,9 +475,10 @@ private suspend fun writeInstaller(
                 else -> false
             }
         }
-        if (code == 0 && out.lines().any { it == "OK" } && twoParts)
-            "Installer written to ${usb?.title ?: image}. Hold Option while the Mac starts and pick macOS Base System. " +
-                "Prepare the target disk in Disk Utility, then open Utilities > Terminal and run:\nbash /Volumes/InstallData/start.command"
+        if (code == 0 && out.lines().any { it == "OK" } && media)
+            "Installer written to ${usb?.title ?: image}. Hold Option while the Mac starts (on a PC, use your OpenCore menu) " +
+                "and pick $label. The installer opens by itself. On a Mac with a T2 chip, first allow booting from external " +
+                "media: start with Command-R and open Startup Security Utility."
         else if (code == 0 && out.lines().any { it == "OK" } && app != null)
             "Installer written to ${usb?.title ?: image}. Hold Option while the Mac starts and pick it. To install with no internet, " +
                 "don't use Reinstall macOS: open Utilities > Terminal and run:\nbash /start.command"
