@@ -176,6 +176,28 @@ suspend fun fsOrderFor(file: String, offset: Long, fs: String): String {
  * [length] is the byte length of the range (0 = to the end of the image).
  */
 suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs: String, visible: Boolean, length: Long = 0L): Pair<Boolean, String> {
+    var from = offset
+    var size = length
+    var want = fs
+    if (want == "auto") {
+        // "Whole image" of a partitioned disk has no file system at its start: take the volume worth opening.
+        if (from == 0L && size == 0L && detectFs(realPath(file), 0L) == "unknown" &&
+            !fsOrderFor(file, 0L, "auto").let { it.startsWith("udf") || it.startsWith("iso9660") }
+        ) mainVolume(parsePartitions(file))?.let { from = it.offset; size = it.size }
+        // A recognised file system is tried alone, so a failure is reported by the right driver.
+        val found = detectFs(realPath(file), from)
+        if (found != "unknown") want = found
+    }
+    return mountRange(file, from, tag, ro, want, visible, size)
+}
+
+/** The volume a person most likely means: a Mac one, else the biggest that is recognised (not the small EFI one). */
+fun mainVolume(parts: List<Part>): Part? {
+    val known = parts.filter { it.fs != "unknown" }
+    return known.filter { it.fs == "hfsplus" || it.fs == "apfs" }.maxByOrNull { it.size } ?: known.maxByOrNull { it.size }
+}
+
+private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Boolean, fs: String, visible: Boolean, length: Long): Pair<Boolean, String> {
     Locks.blocked(Locks.file(file))?.let { return false to it }
     val base = file.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_") + tag
     val root = if (visible) "/data/media/0/Mounted" else "/mnt/imgmount"
@@ -193,14 +215,15 @@ suspend fun mountImage(file: String, offset: Long, tag: String, ro: Boolean, fs:
     val attempts = drivers.joinToString("\n") { d ->
         val bin = "${Drivers.nativeDir}/${d.libName}"
         """
-        ${q(bin)} ${d.args(ro)} ${if (visible) d.shared else ""} "@SRC" ${q(mp)} >/dev/null 2>&1
+        ${q(bin)} ${d.args(ro)} ${if (visible) d.shared else ""} "@SRC" ${q(mp)} >/data/local/tmp/imgmounter.err 2>&1
         sleep 1
         if grep -q ' ${mp} ' /proc/mounts; then
           ${binds}
           echo "Mounted with the bundled ${d.title} driver at ${disp(mp)}"
           exit 0
         fi
-        LAST="the bundled ${d.title} driver could not mount it"
+        WHY=@(tail -n 1 /data/local/tmp/imgmounter.err 2>/dev/null)
+        LAST="@LAST; the bundled ${d.title} driver could not mount it (@{WHY:-it gave no message})"
         """.trimIndent().replace("@", "$")
     }
     val userspace = if (drivers.isEmpty()) "" else """

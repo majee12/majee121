@@ -719,7 +719,7 @@ fun MountDialog(
     var ro by remember { mutableStateOf(!Prefs.writable) }
     var vis by remember { mutableStateOf(true) }
     var fs by remember { mutableStateOf("auto") }
-    LaunchedEffect(file) { val p = parsePartitions(file); parts = p; if (p.isNotEmpty()) sel = 0 }
+    LaunchedEffect(file) { val p = parsePartitions(file); parts = p; if (p.isNotEmpty()) sel = mainVolume(p)?.let { p.indexOf(it) } ?: 0 }
     val part = parts?.getOrNull(sel)
     val eff = if (fs == "auto") (part?.fs?.takeIf { it != "unknown" } ?: "auto") else fs
     AlertDialog(
