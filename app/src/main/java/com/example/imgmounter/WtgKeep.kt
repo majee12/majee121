@@ -114,16 +114,32 @@ suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: Strin
     val script = """
         fail() { echo "@1"; exit 1; }
         IMG={{IMG}}; SRC={{SRC}}; T=/mnt/imgmount/.direct; E=""; W=""; S=""; X=""; OLD=""; EBCD=""; BBCD=""
-        NTFSBOOT={{NTFSBOOT}}; BP=""; WOFF=""; WID=""
-        mountwin() { mount -t ntfs3 @W @T/win 2>/dev/null || {{BIN}}/libntfs3g.so @W @T/win; }
+        NTFSBOOT={{NTFSBOOT}}; BP=""; WOFF=""; WLEN=""; WID=""; SEP=""
+        # Android's umount also frees the loop device, and the next attach would take it. So a partition is
+        # attached each time it is mounted, and its device is forgotten as soon as it is closed.
+        attach() {
+          d=@(losetup -f)
+          losetup -o @1 -S @2 @d "@IMG" 2>/dev/null || losetup -o @1 --sizelimit @2 @d "@IMG" || return 1
+          [ "@(blockdev --getsize64 @d)" = "@2" ] || { losetup -d @d; return 1; }
+          D=@d
+        }
+        openwin() { [ -n "@W" ] || { attach "@WOFF" "@WLEN" && W=@D; }; }
+        closewin() { [ -z "@W" ] || losetup -d @W 2>/dev/null; W=""; }
+        mountwin() { openwin && { mount -t ntfs3 @W @T/win 2>/dev/null || {{BIN}}/libntfs3g.so @W @T/win; }; }
         unmountwin() {
           umount @T/win || return 1
           for i in @(seq 120); do pidof libntfs3g.so >/dev/null || break; sleep 1; done
           sync
+          closewin
         }
         mountboot() {
+          [ -n "@E" ] || { attach {{EOFF}} {{ELEN}} && E=@D; } || return 1
           if [ -z "@NTFSBOOT" ]; then mount -t vfat @E @T/esp
           else mount -t ntfs3 @E @T/esp 2>/dev/null || {{BIN}}/libntfs3g.so @E @T/esp; fi
+        }
+        unmountboot() {
+          umount @T/esp || return 1
+          losetup -d @E 2>/dev/null; E=""
         }
         # The entry of folder @1 called @2, whatever its capitals.
         entry() { find "@1" -mindepth 1 -maxdepth 1 -iname "@2" 2>/dev/null | head -n 1; }
@@ -146,18 +162,12 @@ suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: Strin
         cleanup() {
           [ -z "@OLD" ] || restore
           umount @T/win 2>/dev/null; umount @T/esp 2>/dev/null
-          [ -n "@E" ] && losetup -d @E; [ -n "@W" ] && losetup -d @W; [ -n "@S" ] && losetup -d @S; [ -n "@X" ] && rm -f "@X"; rm -f @T/source.iso
+          [ -n "@E" ] && losetup -d @E 2>/dev/null; [ -n "@W" ] && losetup -d @W 2>/dev/null; [ -n "@S" ] && losetup -d @S 2>/dev/null; [ -n "@X" ] && rm -f "@X"; rm -f @T/source.iso
           rmdir @T/win @T/esp @T 2>/dev/null
         }
         trap cleanup EXIT
         mkdir -p @T/win @T/esp
 {{INUSE}}
-        attach() {
-          d=@(losetup -f)
-          losetup -o @1 -S @2 @d "@IMG" 2>/dev/null || losetup -o @1 --sizelimit @2 @d "@IMG" || return 1
-          [ "@(blockdev --getsize64 @d)" = "@2" ] || { losetup -d @d; return 1; }
-          D=@d
-        }
         # Look through the NTFS partitions, largest first, for the one with Windows on it.
         locked=""
         for c in {{CANDIDATES}}; do
@@ -167,42 +177,23 @@ suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: Strin
           if [ "@(dd if=@W bs=1 skip=3 count=8 2>/dev/null)" = "-FVE-FS-" ]; then locked=1
           elif mount -t ntfs3 -o ro @W @T/win 2>/dev/null || {{BIN}}/libntfs3g.so -o ro @W @T/win; then
             sys="@(entry "@T/win" Windows)"
-            [ -z "@sys" ] || [ -z "@(entry "@sys" System32)" ] || { WOFF=@off; WID=@{rest#*:}; }
+            [ -z "@sys" ] || [ -z "@(entry "@sys" System32)" ] || { WOFF=@off; WLEN=@len; WID=@{rest#*:}; }
             unmountwin || fail 'Could not close a partition after reading it'
           fi
+          closewin
           [ -z "@WOFF" ] || break
-          losetup -d @W; W=""
         done
         if [ -z "@WOFF" ]; then
           [ -z "@locked" ] || fail 'A partition is locked with BitLocker. Turn BitLocker off on the PC first'
           fail 'There is no Windows on this disk to keep'
         fi
         # On many MBR disks Windows starts from its own partition; otherwise the boot partition is opened too.
-        if [ "@WOFF" != {{EOFF}} ]; then
-          attach {{EOFF}} {{ELEN}} || fail 'No usable loop device for the boot partition'; E=@D
-          BP=@T/esp
-        else
-          BP=@T/win
-        fi
-        if [ -n "{{SLEN}}" ]; then
-          ln -sf "@SRC" @T/source.iso
-          S=@(losetup -f)
-          if losetup -r -o {{SOFF}} -S {{SLEN}} @S @T/source.iso 2>/dev/null || losetup -r -o {{SOFF}} @S @T/source.iso 2>/dev/null; then SRC=@S
-          else
-            S=""; X=/data/local/tmp/imgmounter-install.wim
-            echo "Copying the Windows image out of the ISO"
-            dd if="@SRC" of="@X" bs=2048 skip={{SBLOCK}} count={{SCOUNT}} 2>/dev/null && [ "@(stat -c %s "@X")" = "{{SLEN}}" ] ||
-              fail 'Could not get the Windows image out of the ISO. Check the free space on the phone'
-            SRC="@X"
-          fi
-        fi
-        [ -e "@SRC" ] || fail 'No install.wim or install.esd found'
-        {{BIN}}/libwimlib.so info "@SRC" {{INDEX}} >/dev/null 2>&1 || fail 'The Windows source has no edition with that number'
+        if [ "@WOFF" != {{EOFF}} ]; then SEP=1; BP=@T/esp; else BP=@T/win; fi
         mountwin || fail 'Could not open the Windows partition. If the PC did not shut down fully, start it and shut it down with Shift held'
         if [ -n "@NTFSBOOT" ]; then
-          [ -z "@E" ] || mountboot || fail 'Could not open the boot partition'
+          [ -z "@SEP" ] || mountboot || fail 'Could not open the boot partition'
           [ -n "@(entry "@BP" bootmgr)" ] || fail 'The active partition has no bootmgr, so Windows does not start from it'
-          [ -z "@E" ] || umount @T/esp || fail 'Could not close the boot partition'
+          [ -z "@SEP" ] || unmountboot || fail 'Could not close the boot partition'
         fi
         hib="@(entry "@T/win" hiberfil.sys)"
         [ -z "@hib" ] || [ "@(head -c 4 "@hib" | tr A-Z a-z)" != hibr ] || fail 'Windows on this disk is hibernated. Start it on the PC, then shut it down with Shift held'
@@ -222,9 +213,11 @@ suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: Strin
           fi
         done
         unmountwin || fail 'Could not finish moving the old files'
+        openwin || fail 'No usable loop device for the Windows partition'
         {{BIN}}/libwimlib.so apply "@SRC" {{INDEX}} @W 2>&1 || fail 'Applying failed'
         mountwin || fail 'Could not open the new Windows'
-        [ -z "@E" ] || mountboot || fail 'Could not open the boot partition'
+        # A FAT32 boot partition is always separate.
+        [ -z "@SEP" ] || mountboot || fail 'Could not open the boot partition'
         if [ -n "@NTFSBOOT" ]; then
           # Legacy BIOS only: the existing boot sector on this NTFS partition loads bootmgr.
           [ -f @T/win/Windows/Boot/PCAT/bootmgr ] || fail 'This Windows image has no Legacy BIOS boot files. Use a 64-bit x86 Windows ISO'
@@ -263,7 +256,7 @@ suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: Strin
         fi
         echo "KEPT @OLD"
         OLD=""
-        [ -z "@E" ] || umount @T/esp || fail 'Could not finish writing the boot partition'
+        [ -z "@SEP" ] || unmountboot || fail 'Could not finish writing the boot partition'
         unmountwin || fail 'Could not finish writing the Windows partition'
         sync; blockdev --flushbufs "@IMG" 2>/dev/null
         echo DONE
