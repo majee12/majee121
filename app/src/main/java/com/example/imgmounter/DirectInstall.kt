@@ -54,6 +54,41 @@ suspend fun usbBlocks(): List<UsbBlock> {
  * Applies Windows straight into a new virtual disk, or onto a USB drive, the way Dism++ does, so the PC never sees Setup's installer.
  * Only ever writes to the new image file or the chosen USB drive, through size-limited loop devices.
  */
+/**
+ * Shell step that turns SRC from an ISO into the Windows image inside it, for both kinds of install.
+ * '@' stands for the shell's '$'. Uses fail, T, S and X; the caller's cleanup frees S, X and T/source.iso.
+ */
+internal val OPEN_ISO = """
+        if [ -n "{{SLEN}}" ]; then
+          # A short link, in case losetup can't cope with a very long ISO name.
+          ln -sf "@SRC" @T/source.iso
+          # The loop device can be busy, so try fresh ones. The last attempts leave out the size limit:
+          # the device then runs to the end of the ISO, which wimlib doesn't mind.
+          LERR=""
+          for try in 1 2 3 4 5 6; do
+            S=@(losetup -f)
+            if [ @try -le 4 ]; then
+              LERR=@(losetup -r -o {{SOFF}} -S {{SLEN}} @S @T/source.iso 2>&1) && [ "@(blockdev --getsize64 @S)" = "{{SLEN}}" ] && break
+            else
+              LERR=@(losetup -r -o {{SOFF}} @S @T/source.iso 2>&1) && break
+            fi
+            S=""; sleep 1
+          done
+          if [ -n "@S" ]; then SRC=@S
+          else
+            # No loop device: copy the Windows image out of the ISO instead. It is deleted afterwards.
+            X=/data/local/tmp/imgmounter-install.wim
+            echo "Copying the Windows image out of the ISO"
+            { dd if="@SRC" of="@X" bs=1M iflag=skip_bytes,count_bytes skip={{SOFF}} count={{SLEN}} 2>/dev/null ||
+              DERR=@(dd if="@SRC" of="@X" bs=2048 skip={{SBLOCK}} count={{SCOUNT}} 2>&1); } &&
+              [ "@(stat -c %s "@X")" = "{{SLEN}}" ] ||
+              fail "Could not get the Windows image out of the ISO. It needs {{SMB}} MB free on the phone. Loop: @LERR. Copy: @DERR"
+            SRC="@X"
+          fi
+        fi
+        [ -e "@SRC" ] || fail 'No install.wim or install.esd found'
+""".trimIndent()
+
 /** install.wim or install.esd inside an extracted Windows ISO folder, matching names in any case. */
 internal fun wimInFolder(dir: File): File? {
     fun child(d: File, name: String) = d.listFiles()?.firstOrNull { it.name.equals(name, ignoreCase = true) }
@@ -231,34 +266,7 @@ suspend fun directInstall(cacheDir: File, chosen: String, index: Int, image: Str
         newfs_msdos -F 32 -c 2 -L EFI @E >/dev/null 2>&1 || fail 'Could not format the EFI partition'
 {{BOOTSECTOR}}
         {{BIN}}/libmkntfs.so -Q -F -L Windows -p {{WLBA}} -H 255 -S 63 @W >/dev/null || fail 'mkntfs failed'
-        if [ -n "{{SLEN}}" ]; then
-          # A short link, in case losetup can't cope with a very long ISO name.
-          ln -sf "@SRC" @T/source.iso
-          # The loop device can be busy, so try fresh ones. The last attempts leave out the size limit:
-          # the device then runs to the end of the ISO, which wimlib doesn't mind.
-          LERR=""
-          for try in 1 2 3 4 5 6; do
-            S=@(losetup -f)
-            if [ @try -le 4 ]; then
-              LERR=@(losetup -r -o {{SOFF}} -S {{SLEN}} @S @T/source.iso 2>&1) && [ "@(blockdev --getsize64 @S)" = "{{SLEN}}" ] && break
-            else
-              LERR=@(losetup -r -o {{SOFF}} @S @T/source.iso 2>&1) && break
-            fi
-            S=""; sleep 1
-          done
-          if [ -n "@S" ]; then SRC=@S
-          else
-            # No loop device: copy the Windows image out of the ISO instead. It is deleted afterwards.
-            X=/data/local/tmp/imgmounter-install.wim
-            echo "Copying the Windows image out of the ISO"
-            { dd if="@SRC" of="@X" bs=1M iflag=skip_bytes,count_bytes skip={{SOFF}} count={{SLEN}} 2>/dev/null ||
-              DERR=@(dd if="@SRC" of="@X" bs=2048 skip={{SBLOCK}} count={{SCOUNT}} 2>&1); } &&
-              [ "@(stat -c %s "@X")" = "{{SLEN}}" ] ||
-              fail "Could not get the Windows image out of the ISO. It needs {{SMB}} MB free on the phone. Loop: @LERR. Copy: @DERR"
-            SRC="@X"
-          fi
-        fi
-        [ -e "@SRC" ] || fail 'No install.wim or install.esd found'
+{{OPENISO}}
         {{BIN}}/libwimlib.so apply "@SRC" {{INDEX}} @W 2>&1 || fail 'Applying failed'
 {{STILLFREE}}
         mount -t ntfs3 @W @T/win 2>/dev/null || {{BIN}}/libntfs3g.so @W @T/win || fail 'Could not mount the new Windows partition'
@@ -268,7 +276,7 @@ suspend fun directInstall(cacheDir: File, chosen: String, index: Int, image: Str
 {{PORTABLEMODE}}
 {{FINISH}}
         echo DONE
-    """.trimIndent().replace("{{PREPARE}}", prepare).replace("{{PARTITION}}", partitionFirst).replace("{{STILLFREE}}", stillFree).replace("{{FINISH}}", finish)
+    """.trimIndent().replace("{{PREPARE}}", prepare).replace("{{PARTITION}}", partitionFirst).replace("{{OPENISO}}", OPEN_ISO).replace("{{STILLFREE}}", stillFree).replace("{{FINISH}}", finish)
         .replace("{{EFIFILES}}", efiFiles).replace("{{BOOTSECTOR}}", bootSector).replace("{{BIOSFILES}}", biosFiles).replace("{{PORTABLEMODE}}", portable)
         .replace("{{NOBIOS}}", if (legacyOnly) "fail 'This Windows image has no Legacy BIOS boot files. Use a 64-bit x86 Windows ISO'" else "echo NOBIOS").replace("@", "$")
         .replace("{{JUMP}}", q(jumpFile.path)).replace("{{HIDDEN}}", q(hiddenFile.path)).replace("{{CODE}}", q(codeFile.path)).replace("{{PORTABLE}}", q(portableFile.path))

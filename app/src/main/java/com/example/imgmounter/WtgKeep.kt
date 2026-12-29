@@ -183,6 +183,8 @@ suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: Strin
         trap cleanup EXIT
         mkdir -p @T/win @T/esp
 {{INUSE}}
+        # Opened before anything on the disk changes.
+{{OPENISO}}
         # Look through the NTFS partitions, largest first, for the one with Windows on it.
         locked=""
         for c in {{CANDIDATES}}; do
@@ -279,7 +281,7 @@ suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: Strin
         unmountwin || fail 'Could not finish writing the Windows partition'
         sync; blockdev --flushbufs "@IMG" 2>/dev/null
         echo DONE
-    """.trimIndent().replace("{{INUSE}}", inUse).replace("@", "$")
+    """.trimIndent().replace("{{INUSE}}", inUse).replace("{{OPENISO}}", OPEN_ISO).replace("@", "$")
         .replace("{{NAME}}", usb?.name ?: "").replace("{{SECTORS}}", usb?.sectors?.toString() ?: "")
         .replace("{{IMG}}", q(real)).replace("{{SRC}}", q(realPath(source))).replace("{{BIN}}", q(dir))
         .replace("{{PORTABLEON}}", if (portableMode) "1" else "").replace("{{PORTABLE}}", q(portableFile.path))
