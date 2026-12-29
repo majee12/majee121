@@ -233,6 +233,19 @@ suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: Strin
             mv "@found" "@T/win/@OLD/" || fail "Could not move @part"
           fi
         done
+        # Applying onto NTFS stops if a name is already taken, so whatever else the image has at its top
+        # level (Recovery, the recycle bin and the like, depending on the image) moves into the old folder too.
+        {{BIN}}/libwimlib.so dir "@SRC" {{INDEX}} 2>/dev/null | grep -E '^/[^/]+@' > @T/roots
+        [ -s @T/roots ] || fail 'Could not list the files in the Windows image'
+        while IFS= read -r line; do
+          part="@{line#/}"
+          found="@(entry "@T/win" "@part")"
+          [ -n "@found" ] || [ -L "@T/win/@part" ] || continue
+          [ -n "@found" ] || found="@T/win/@part"
+          echo "Also moving @part"
+          mv "@found" "@T/win/@OLD/" || { rm -f @T/roots; fail "Could not move @part"; }
+        done < @T/roots
+        rm -f @T/roots
         unmountwin || fail 'Could not finish moving the old files'
         openwin || fail 'No usable loop device for the Windows partition'
         {{BIN}}/libwimlib.so apply "@SRC" {{INDEX}} @W 2>&1 || fail 'Applying failed'
@@ -300,7 +313,11 @@ suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: Strin
         m != null
     }
     withContext(Dispatchers.IO) { portableFile.delete() }
-    if (code != 0) return out.lines().takeLast(4).joinToString(" ").ifEmpty { "Install failed" }
+    if (code != 0) {
+        // wimlib names the file it stopped on in an [ERROR] line above its closing summary.
+        val lines = out.lines()
+        return (lines.filter { "[ERROR]" in it }.take(3) + lines.takeLast(4)).distinct().joinToString("\n").ifBlank { "Install failed" }
+    }
     val old = out.lines().lastOrNull { it.startsWith("KEPT ") }?.removePrefix("KEPT ") ?: "Windows.old"
     val modes = if (target.bootNtfs) "Legacy BIOS only" else if (target.mbr && "NOBIOS" !in out) "UEFI or Legacy BIOS" else "UEFI only"
     val note = if ("NOPORTABLE" in out) " This image has its own unattend.xml, so portable mode wasn't set." else ""
