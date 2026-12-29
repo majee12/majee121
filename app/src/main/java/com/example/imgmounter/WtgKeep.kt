@@ -59,9 +59,9 @@ fun findWindowsPartitions(head: ByteArray): KeepTarget {
 }
 
 /** Installs image [index] of [chosen] onto the USB drive [usb], or else the .img [image], keeping its files. */
-suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: String, usb: UsbBlock?, portableMode: Boolean): String {
+suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: String, usb: UsbBlock?, portableMode: Boolean, force: Boolean): String {
     val dir = Drivers.nativeDir
-    listOf("libwimlib.so", "libmkbcd.so").firstOrNull { !File(dir, it).exists() }
+    listOfNotNull("libwimlib.so", "libmkbcd.so", "libntfsfix.so".takeIf { force }).firstOrNull { !File(dir, it).exists() }
         ?.let { return "This build doesn't include $it. Check the driver build log." }
     val source: String
     var wim: Udf.Range? = null
@@ -114,7 +114,7 @@ suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: Strin
     val script = """
         fail() { echo "@1"; exit 1; }
         IMG={{IMG}}; SRC={{SRC}}; T=/mnt/imgmount/.direct; E=""; W=""; S=""; X=""; OLD=""; EBCD=""; BBCD=""
-        NTFSBOOT={{NTFSBOOT}}; BP=""; WOFF=""; WLEN=""; WID=""; SEP=""
+        NTFSBOOT={{NTFSBOOT}}; BP=""; WOFF=""; WLEN=""; WID=""; SEP=""; FORCE={{FORCE}}
         # Android's umount also frees the loop device, and the next attach would take it. So a partition is
         # attached each time it is mounted, and its device is forgotten as soon as it is closed.
         attach() {
@@ -134,8 +134,23 @@ suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: Strin
         }
         mountboot() {
           [ -n "@E" ] || { attach {{EOFF}} {{ELEN}} && E=@D; } || return 1
+          [ -z "@FORCE" ] || [ -z "@NTFSBOOT" ] || {{BIN}}/libntfsfix.so @E >/dev/null 2>&1
           if [ -z "@NTFSBOOT" ]; then mount -t vfat @E @T/esp
           else mount -t ntfs3 @E @T/esp 2>/dev/null || {{BIN}}/libntfs3g.so @E @T/esp; fi
+        }
+        # Makes a partition writable that Windows left in Fast Startup or hibernation: its journal is reset and
+        # the saved session deleted. Two rounds, because a hibernated disk needs its file gone before the reset.
+        forcewin() {
+          for round in 1 2; do
+            openwin || return 1
+            {{BIN}}/libntfsfix.so @W >/dev/null 2>&1
+            if {{BIN}}/libntfs3g.so -o remove_hiberfile @W @T/win >/dev/null 2>&1; then
+              ok=""; touch @T/win/.imgmounter 2>/dev/null && rm @T/win/.imgmounter && ok=1
+              unmountwin || return 1
+              [ -z "@ok" ] || return 0
+            fi
+          done
+          return 1
         }
         unmountboot() {
           umount @T/esp || return 1
@@ -189,6 +204,10 @@ suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: Strin
         fi
         # On many MBR disks Windows starts from its own partition; otherwise the boot partition is opened too.
         if [ "@WOFF" != {{EOFF}} ]; then SEP=1; BP=@T/esp; else BP=@T/win; fi
+        if [ -n "@FORCE" ]; then
+          echo "Discarding the saved Windows session"
+          forcewin || fail 'Could not force the Windows partition open. It may be damaged: check it on a PC with chkdsk /f'
+        fi
         mountwin || fail 'Could not open the Windows partition. If the PC did not shut down fully, start it and shut it down with Shift held'
         if [ -n "@NTFSBOOT" ]; then
           [ -z "@SEP" ] || mountboot || fail 'Could not open the boot partition'
@@ -196,8 +215,8 @@ suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: Strin
           [ -z "@SEP" ] || unmountboot || fail 'Could not close the boot partition'
         fi
         hib="@(entry "@T/win" hiberfil.sys)"
-        [ -z "@hib" ] || [ "@(head -c 4 "@hib" | tr A-Z a-z)" != hibr ] || fail 'Windows on this disk is hibernated. Start it on the PC, then shut it down with Shift held'
-        touch @T/win/.imgmounter && rm @T/win/.imgmounter || fail 'The Windows partition opened read-only. Shut Windows down fully and try again'
+        [ -z "@hib" ] || [ -n "@FORCE" ] || [ "@(head -c 4 "@hib" | tr A-Z a-z)" != hibr ] || fail 'Windows on this disk is hibernated. Shut it down fully on the PC, or tick Force'
+        touch @T/win/.imgmounter 2>/dev/null && rm @T/win/.imgmounter || fail 'Windows did not shut this disk down fully (Fast Startup or hibernation). Shut it down fully on the PC, or tick Force'
         free=@(stat -f -c %a @T/win); block=@(stat -f -c %S @T/win)
         [ @((free / (1048576 / block))) -ge 20480 ] || fail 'Keeping the old Windows needs at least 20 GB free on the Windows partition'
         name=Windows.old; n=1
@@ -264,7 +283,7 @@ suspend fun keepInstall(cacheDir: File, chosen: String, index: Int, image: Strin
         .replace("{{NAME}}", usb?.name ?: "").replace("{{SECTORS}}", usb?.sectors?.toString() ?: "")
         .replace("{{IMG}}", q(real)).replace("{{SRC}}", q(realPath(source))).replace("{{BIN}}", q(dir))
         .replace("{{PORTABLEON}}", if (portableMode) "1" else "").replace("{{PORTABLE}}", q(portableFile.path))
-        .replace("{{BIOS}}", if (target.mbr) "1" else "").replace("{{NTFSBOOT}}", if (target.bootNtfs) "1" else "")
+        .replace("{{BIOS}}", if (target.mbr) "1" else "").replace("{{FORCE}}", if (force) "1" else "").replace("{{NTFSBOOT}}", if (target.bootNtfs) "1" else "")
         .replace("{{CANDIDATES}}", target.windows.joinToString(" ") { "${it.lba * 512}:${it.sectors * 512}:${it.bcd}" }).replace("{{INDEX}}", index.toString())
         .replace("{{EOFF}}", (target.bootLba * 512).toString()).replace("{{ELEN}}", (target.bootSectors * 512).toString())
         .replace("{{SOFF}}", (wim?.offset ?: 0).toString()).replace("{{SLEN}}", wim?.length?.toString() ?: "")

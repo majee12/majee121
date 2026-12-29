@@ -330,6 +330,7 @@ fun DirectInstallCard() {
     var confirm by remember { mutableStateOf(false) }
     var keep by remember { mutableStateOf(false) }
     var keepPortable by remember { mutableStateOf(true) }
+    var keepForce by remember { mutableStateOf(false) }
     val keeping = keep && (toUsb || existing)
     var refresh by remember { mutableIntStateOf(0) }
     LaunchedEffect(toUsb, refresh) {
@@ -348,12 +349,13 @@ fun DirectInstallCard() {
         val useLegacyOnly = mbr && legacyOnly
         val keepFiles = keep && (target != null || reuse)
         val portableMode = keepPortable
+        val force = keepForce
         result = ""
         Operation.reset(); Operation.busy.value = true
         val runningJob = Background.scope.launch {
             result = try {
                 Background.working(ctx) {
-                    if (keepFiles) keepInstall(ctx.cacheDir, from, index, image, target, portableMode)
+                    if (keepFiles) keepInstall(ctx.cacheDir, from, index, image, target, portableMode, force)
                     else directInstall(ctx.cacheDir, from, index, image, gb, target, useMbr, reuse, useLegacyOnly)
                 }
             } finally { Operation.busy.value = false }
@@ -369,7 +371,8 @@ fun DirectInstallCard() {
             onDismissRequest = { confirm = false },
             title = { Text(if (keeping) "Replace Windows?" else if (toUsb) "Erase this drive?" else "Erase this image?") },
             text = {
-                Text(if (keeping) "The Windows on $what moves to a Windows.old folder and a new one is installed. Nothing is formatted. The boot menu is replaced, so other boot entries are lost. Back up anything important first."
+                Text(if (keeping) "The Windows on $what moves to a Windows.old folder and a new one is installed. Nothing is formatted. The boot menu is replaced, so other boot entries are lost. Back up anything important first." +
+                    (if (keepForce) " Force is on: unsaved work in the old Windows is lost, and recent file changes can be lost or damaged." else "")
                     else "Everything on $what will be permanently deleted. It will be partitioned as ${if (mbr) "MBR" else "GPT"}.")
             },
             confirmButton = { TextButton({ confirm = false; if (!toUsb || target != null) install(target) }) { Text(if (keeping) "Install" else "Erase and install") } },
@@ -422,6 +425,10 @@ fun DirectInstallCard() {
                 Row(Modifier.fillMaxWidth().clickable { keepPortable = !keepPortable }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(keepPortable, { keepPortable = it })
                     Text("Portable mode (the disk boots over USB)")
+                }
+                Row(Modifier.fillMaxWidth().clickable { keepForce = !keepForce }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(keepForce, { keepForce = it })
+                    Text("Force: discard the saved Windows session (Fast Startup or hibernation)")
                 }
             }
             OutlinedTextField(edition, { edition = it.filter(Char::isDigit) }, Modifier.fillMaxWidth(), label = { Text("Edition number") }, singleLine = true)

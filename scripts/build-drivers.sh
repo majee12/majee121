@@ -293,6 +293,10 @@ build_mkntfs() {
       CFLAGS="$CFLAGS -include $WORK/mnt_compat.h" LDFLAGS="-static -L$PREFIX/lib" \
     && make -j"$JOBS" -C libntfs-3g && make -C ntfsprogs mkntfs ) >"$WORK/mkntfs.log" 2>&1 || return 1
   check_flags "$WORK/ntfs-3g-mk/ntfsprogs/mkntfs" "label" && install_lib "$WORK/ntfs-3g-mk/ntfsprogs/mkntfs" libmkntfs.so
+  # ntfsfix resets the journal of a disk Windows left open (the "Force" option of Windows To Go). Optional.
+  make -C "$WORK/ntfs-3g-mk/ntfsprogs" ntfsfix >>"$WORK/mkntfs.log" 2>&1 &&
+    check_flags "$WORK/ntfs-3g-mk/ntfsprogs/ntfsfix" "clear-dirty" && install_lib "$WORK/ntfs-3g-mk/ntfsprogs/ntfsfix" libntfsfix.so ||
+    echo "::warning::ntfsfix was not built; see mkntfs.log"
 }
 
 # --- udffuse: our own read-only UDF driver (native/udffuse), for kernels that can't mount Windows ISOs.
