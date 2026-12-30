@@ -213,21 +213,26 @@ private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Bool
     // otherwise an imgview file that exposes the same byte range.
     // The writing driver goes first when writing was asked for; if it fails, the read-only one still opens the volume.
     val names = types.split(" ")
-    val writer = if (!ro && "hfsplus" in names) Drivers.forTypes(listOf("hfsplus-rw")) else emptyList()
+    // A journaled volume can only open read-only, so the writing driver has nothing to add there.
+    val journaled = !ro && isJournaledHfs(real, offset) && Drivers.forTypes(listOf("hfsplus")).isNotEmpty()
+    val writer = if (!ro && !journaled && "hfsplus" in names) Drivers.forTypes(listOf("hfsplus-rw")) else emptyList()
     val drivers = writer + Drivers.forTypes(names)
     val attempts = drivers.joinToString("\n") { d ->
         val bin = "${Drivers.nativeDir}/${d.libName}"
         """
-        ${q(bin)} ${d.args(ro)} ${if (visible) d.shared else ""} "@SRC" ${q(mp)} >/data/local/tmp/imgmounter.err 2>&1 ${if (d.fs == "hfsplus-rw") "& W=@!" else ""}
+        ${if (d.fs == "hfsplus-rw") "setsid " else ""}${q(bin)} ${if (d.fs == "hfsplus-rw") "-f " else ""}${d.args(ro)} ${if (visible) d.shared else ""} "@SRC" ${q(mp)} >/data/local/tmp/imgmounter.err 2>&1 ${if (d.fs == "hfsplus-rw") "</dev/null & W=@!" else ""}
         # A driver can need a while to read a large volume, so keep looking for up to 15 seconds.
-        for I in @(seq 1 30); do grep -q ' ${mp} ' /proc/mounts && break; sleep 0.5; done
-        if grep -q ' ${mp} ' /proc/mounts; then
+        # Only a FUSE entry counts: a leftover bind of the empty folder also shows up at this path.
+        for I in @(seq 1 30); do grep -q ' ${mp} fuse' /proc/mounts && break; sleep 0.5; done
+        # lklfuse mounts first and reads the volume afterwards. Listing it waits for that, and fails if it gave up.
+        ${if (d.fs == "hfsplus-rw") "timeout 60 ls ${q(mp)} >/dev/null 2>&1 && kill -0 @W 2>/dev/null &&" else ""}
+        if grep -q ' ${mp} fuse' /proc/mounts; then
           ${binds}
           echo "Mounted with the bundled ${d.title} driver at ${disp(mp)}"
           exit 0
         fi
         ${if (d.fs == "hfsplus-rw") "kill @W 2>/dev/null; sleep 1; umount -l ${q(mp)} 2>/dev/null" else ""}
-        WHY=@(tail -n 1 /data/local/tmp/imgmounter.err 2>/dev/null)
+        WHY=@(tail -n 3 /data/local/tmp/imgmounter.err 2>/dev/null | tr '\n' ' ')
         LAST="@LAST; the bundled ${d.title} driver could not mount it (@{WHY:-it gave no message})"
         """.trimIndent().replace("@", "$")
     }
