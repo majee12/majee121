@@ -522,6 +522,9 @@ private fun freeImage(name: String): String =
 fun MacWriterCard(newer: Boolean) {
     var chosen by remember { mutableStateOf("") }
     var appPath by remember { mutableStateOf("") }
+    var searchDir by remember { mutableStateOf("") }
+    var matches by remember { mutableStateOf<List<String>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     var toUsb by remember { mutableStateOf(true) }
     var drives by remember { mutableStateOf<List<UsbBlock>>(emptyList()) }
@@ -556,6 +559,21 @@ fun MacWriterCard(newer: Boolean) {
             .second.lines().filter { it.startsWith("/") }.map { it.replace("//", "/") }
     }
 
+    // A file picked from inside an installer app means the app itself.
+    fun use(path: String) {
+        val app = enclosingInstallApp(path)
+        if (app != null) { appPath = app; chosen = "" } else { chosen = path; appPath = "" }
+        result = ""
+    }
+    LaunchedEffect(searchDir, newer) {
+        matches = emptyList()
+        if (searchDir.isBlank()) return@LaunchedEffect
+        searching = true
+        matches = findInstallers(searchDir, newer)
+        searching = false
+        if (matches.size == 1) use(matches[0])
+    }
+
     fun start() {
         val appDir = appPath.takeIf { it.isNotBlank() }?.let { File(it) }
         appDir?.let { dir -> macAppProblem(dir)?.let { result = it; return } }
@@ -587,18 +605,23 @@ fun MacWriterCard(newer: Boolean) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Offline installer (experimental)", style = MaterialTheme.typography.titleMedium)
-            PathField(chosen, if (newer) "InstallAssistant.pkg or .dmg" else "Own .dmg or .pkg (blank uses the downloads)", true, setOf("pkg", "dmg")) { chosen = it; appPath = ""; result = "" }
-            PathField(appPath, "Or an Install macOS .app folder", false) { appPath = it; chosen = ""; result = "" }
+            PathField(chosen, if (newer) "InstallAssistant.pkg or .dmg" else "Own .dmg or .pkg (blank uses the downloads)", true, setOf("pkg", "dmg")) { use(it) }
+            PathField(appPath, "Or an Install macOS .app folder", false) { appPath = enclosingInstallApp(it) ?: it; chosen = ""; result = "" }
+            PathField(searchDir, "Or search a folder for an installer", false) { searchDir = it }
+            if (searching) Text("Searching…")
+            else if (searchDir.isNotBlank() && matches.isEmpty()) Text("No installer found in that folder.")
+            if (matches.size > 1) matches.forEach { p ->
+                OutlinedButton({ use(p) }, Modifier.fillMaxWidth(), enabled = !running) {
+                    Text("Use ${p.removePrefix(searchDir.trimEnd('/') + "/")}")
+                }
+            }
             if (appPath.isNotBlank() && !running) TextButton({ appPath = "" }) { Text("Clear app") }
             if (chosen.isBlank() && appPath.isBlank()) {
                 if (!newer) folders.forEach { d ->
                     PopChip(folder == d, { folder = d }, { Text("Downloaded ${d.name}") })
                 }
                 onPhone.forEach { p ->
-                    OutlinedButton({
-                        if (p.endsWith(".app", true)) { appPath = p; chosen = "" } else { chosen = p; appPath = "" }
-                        result = ""
-                    }, Modifier.fillMaxWidth(), enabled = !running) { Text("Use ${p.substringAfterLast('/')}") }
+                    OutlinedButton({ use(p) }, Modifier.fillMaxWidth(), enabled = !running) { Text("Use ${p.substringAfterLast('/')}") }
                 }
             }
             if (missingTools.isNotEmpty()) Text("This build is missing: ${missingTools.joinToString()}. Check the GitHub build log.", color = MaterialTheme.colorScheme.error)

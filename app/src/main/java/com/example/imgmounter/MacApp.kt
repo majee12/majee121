@@ -12,6 +12,23 @@ class MacAppFiles(val name: String, val lines: List<String>, val bytes: Long) {
     val support = "Contents/SharedSupport"
 }
 
+/** The "Install ….app" folder that [path] is, or is inside of. */
+fun enclosingInstallApp(path: String): String? =
+    Regex("^(.*?/Install [^/]*\\.app)(/.*)?$", RegexOption.IGNORE_CASE).find(path)?.groupValues?.get(1)
+
+/** Installers in [folder] and up to five folders below it: apps first, then packages and disk images. */
+suspend fun findInstallers(folder: String, newer: Boolean): List<String> {
+    enclosingInstallApp(folder)?.let { return listOf(it) }
+    val files = if (newer) listOf("InstallAssistant*.pkg", "Install*.dmg", "*macOS*.dmg")
+        else listOf("InstallESD.dmg", "InstallOS.dmg", "InstallMacOSX.dmg", "InstallMacOSX.pkg", "Install*.dmg")
+    val names = files.joinToString(" -o ") { "-iname ${q(it)}" }
+    // An app is listed as a whole; the files inside it are not listed again.
+    val script = "find ${q(folder.trimEnd('/') + "/")} -maxdepth 6 \\( -type d -iname 'Install *.app' -prune -print \\) " +
+        "-o \\( -type f \\( $names \\) -print \\) 2>/dev/null"
+    return Root.run(ns(script)).second.lines().filter { it.startsWith("/") }.map { it.replace("//", "/") }.distinct()
+        .sortedBy { !it.endsWith(".app", ignoreCase = true) }
+}
+
 /** Why [dir] can't be used as a source, or null when it can. */
 fun macAppProblem(dir: File): String? {
     if (!dir.isDirectory || !dir.name.startsWith("Install ") || !dir.name.endsWith(".app"))
