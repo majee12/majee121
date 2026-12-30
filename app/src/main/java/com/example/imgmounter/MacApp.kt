@@ -50,8 +50,53 @@ private fun isProgram(f: File): Boolean {
     return magic == 0xCFFAEDFEL || magic == 0xCEFAEDFEL || magic == 0xCAFEBABEL
 }
 
-fun scanMacApp(dir: File): MacAppFiles {
-    val (lines, bytes) = scanTree(dir, "/" + dir.name)
+// Sizes of source files that root listed, because the app itself may not be allowed to look at them
+// (files on a mounted image). Keyed by the path written in the manifest.
+private val rootSizes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+/** The size of a manifest source file, or null when it isn't there. */
+fun sourceSize(path: String): Long? = rootSizes[path] ?: File(disp(path)).takeIf { it.isFile }?.length()
+
+// One line for each entry: D path, L path target, or F path size firstFourBytes.
+private val ROOT_LIST = """
+find "@R" | while IFS= read -r p; do
+  if [ -L "@p" ]; then printf 'L\\t%s\\t%s\\n' "@p" "@(readlink "@p")"
+  elif [ -d "@p" ]; then printf 'D\\t%s\\n' "@p"
+  elif [ -f "@p" ]; then
+    s=@(stat -c %s "@p") && m=@(head -c 4 "@p" | od -An -tx1 | tr -d ' \\n') && printf 'F\\t%s\\t%s\\t%s\\n' "@p" "@s" "@m" || echo "BAD @p"
+  else echo "BAD @p"; fi
+done
+""".trimIndent().replace("@", "$")
+
+/** The app's manifest lines, read with root so that it also works from a mounted image. */
+suspend fun scanMacApp(dir: File): MacAppFiles {
+    val root = realPath(dir.path).trimEnd('/')
+    val (_, out) = Root.run(ns("R=${q(root)}\n$ROOT_LIST 2>&1"))
+    val all = out.lines().filter { it.isNotEmpty() }
+    all.firstOrNull { !(it.startsWith("D\t") || it.startsWith("L\t") || it.startsWith("F\t")) }
+        ?.let { throw IOException("could not read the installer app: ${it.take(200)}") }
+    val entries = all.map { it.split('\t') }
+    if (entries.none { it[1] == root }) throw IOException("could not read the installer app")
+    rootSizes.clear()
+    var bytes = 0L
+    // A folder comes before what is in it, and names are in order.
+    val lines = entries.sortedBy { it[1].replace('/', '\u0001') }.map { e ->
+        val path = e[1]
+        val at = "/" + dir.name + path.removePrefix(root)
+        when (e[0]) {
+            "L" -> "L\t$at\t${e[2]}"
+            "D" -> "D\t$at\t493"
+            else -> {
+                val size = e.getOrNull(2)?.toLongOrNull() ?: throw IOException("could not read $path")
+                val magic = e.getOrNull(3).orEmpty()
+                val program = at.contains("/Contents/MacOS/") || magic.startsWith("2321") ||
+                    magic in listOf("cffaedfe", "cefaedfe", "cafebabe")
+                rootSizes[path] = size
+                bytes += size
+                "F\t$at\t$path\t${if (program) 493 else 420}"
+            }
+        }
+    }
     return MacAppFiles(dir.name, lines, bytes)
 }
 

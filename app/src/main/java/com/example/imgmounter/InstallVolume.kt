@@ -33,8 +33,8 @@ fun buildInstallVolume(manifest: List<String>, blocks: Int, work: File, label: S
             "D" -> folder(path)
             "F" -> {
                 val source = File(disp(p[2]))
-                if (!source.isFile) throw IOException("Can't read ${source.path}")
-                put(parent, HNode(name, false, source.length(), 0, p.getOrNull(3)?.toIntOrNull() ?: 420, p[2]))
+                val size = sourceSize(p[2]) ?: throw IOException("Can't read ${source.path}")
+                put(parent, HNode(name, false, size, 0, p.getOrNull(3)?.toIntOrNull() ?: 420, p[2]))
             }
             "L" -> {
                 val target = File(work, "link-${links++}").apply { writeText(p[2]) }

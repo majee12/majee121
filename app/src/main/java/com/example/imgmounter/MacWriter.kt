@@ -391,7 +391,7 @@ private suspend fun writeInstaller(
         val espSectors = 409600L
         val hfsStart = espStart + espSectors
         val allLines = manifest.readLines()
-        val content = if (media) allLines.filter { it.startsWith("F\t") }.sumOf { File(disp(it.split('\t')[2])).length() }
+        val content = if (media) allLines.filter { it.startsWith("F\t") }.sumOf { sourceSize(it.split('\t')[2]) ?: 0L }
             else appBytes + shared.sumOf { it.second.length() } + hfs.size
         val label = if (media) app!!.removeSuffix(".app") else "Install macOS"
         val wanted = (content + (1L shl 30)) / 512 / 2048 * 2048
@@ -453,7 +453,7 @@ private suspend fun writeInstaller(
             "echo OK"
         ).joinToString("\n")
         // Progress by bytes: hfsedit names each file as it starts it.
-        val sizes = allLines.filter { it.startsWith("F\t") }.map { it.split('\t') }.associate { it[1] to File(disp(it[2])).length() }
+        val sizes = allLines.filter { it.startsWith("F\t") }.map { it.split('\t') }.associate { it[1] to (sourceSize(it[2]) ?: 0L) }
         val total = sizes.values.sum().coerceAtLeast(1)
         var expected = 0L
         var copiedBefore = 0L
