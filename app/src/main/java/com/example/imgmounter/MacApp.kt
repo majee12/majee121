@@ -57,6 +57,25 @@ private val rootSizes = java.util.concurrent.ConcurrentHashMap<String, Long>()
 /** The size of a manifest source file, or null when it isn't there. */
 fun sourceSize(path: String): Long? = rootSizes[path] ?: File(disp(path)).takeIf { it.isFile }?.length()
 
+/**
+ * Measures every source file in [manifest] with root, which is also what copies them. The app's own view of
+ * storage can be out of date for files that root created, such as the unpacked boot files.
+ */
+suspend fun measureSources(manifest: List<String>, work: File) {
+    val paths = manifest.filter { it.startsWith("F\t") }.map { it.split('\t')[2] }.distinct()
+    if (paths.isEmpty()) return
+    val list = File(work, "sources").apply { writeText(paths.joinToString("") { "$it\u0000" }) }
+    val (code, out) = Root.run(ns("sync; xargs -0 stat -c '%s %n' < ${q(realPath(list.path))} 2>&1"))
+    val sizes = out.lines().mapNotNull { line ->
+        val size = line.substringBefore(' ').toLongOrNull()
+        if (size == null) null else line.substringAfter(' ') to size
+    }.toMap()
+    val missing = paths.firstOrNull { it !in sizes }
+    if (code != 0 || missing != null) throw IOException("can't read a source file: ${missing ?: out.takeLast(200)}")
+    rootSizes.clear()
+    rootSizes.putAll(sizes)
+}
+
 // One line for each entry: D path, L path target, or F path size firstFourBytes.
 private val ROOT_LIST = """
 find "@R" | while IFS= read -r p; do

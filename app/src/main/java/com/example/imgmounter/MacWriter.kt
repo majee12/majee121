@@ -391,6 +391,8 @@ private suspend fun writeInstaller(
         val espSectors = 409600L
         val hfsStart = espStart + espSectors
         val allLines = manifest.readLines()
+        step("Measuring the installer files")
+        measureSources(allLines, work)
         val content = if (media) allLines.filter { it.startsWith("F\t") }.sumOf { sourceSize(it.split('\t')[2]) ?: 0L }
             else appBytes + shared.sumOf { it.second.length() } + hfs.size
         val label = if (media) app!!.removeSuffix(".app") else "Install macOS"
