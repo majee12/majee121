@@ -60,10 +60,10 @@ fun sourceSize(path: String): Long? = rootSizes[path] ?: File(disp(path)).takeIf
 // One line for each entry: D path, L path target, or F path size firstFourBytes.
 private val ROOT_LIST = """
 find "@R" | while IFS= read -r p; do
-  if [ -L "@p" ]; then printf 'L\\t%s\\t%s\\n' "@p" "@(readlink "@p")"
-  elif [ -d "@p" ]; then printf 'D\\t%s\\n' "@p"
+  if [ -L "@p" ]; then printf 'L\t%s\t%s\n' "@p" "@(readlink "@p")"
+  elif [ -d "@p" ]; then printf 'D\t%s\n' "@p"
   elif [ -f "@p" ]; then
-    s=@(stat -c %s "@p") && m=@(head -c 4 "@p" | od -An -tx1 | tr -d ' \\n') && printf 'F\\t%s\\t%s\\t%s\\n' "@p" "@s" "@m" || echo "BAD @p"
+    s=@(stat -c %s "@p") && m=@(head -c 4 "@p" | od -An -tx1 | tr -d ' \n') && printf 'F\t%s\t%s\t%s\n' "@p" "@s" "@m" || echo "BAD @p"
   else echo "BAD @p"; fi
 done
 """.trimIndent().replace("@", "$")
