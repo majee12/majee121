@@ -32,7 +32,8 @@ object Drivers {
         FsDriver("ntfs", "libntfs3g.so", "ntfs-3g", shared = "-o allow_other,umask=000", args = { ro -> if (ro) "-o ro,windows_names" else "-o rw,windows_names" }),
         FsDriver("ext4", "libfuse2fs.so", "fuse2fs") { ro -> if (ro) "-o ro" else "-o rw" },
         FsDriver("exfat", "libexfatfuse.so", "exfat-fuse", shared = "-o allow_other,umask=0", args = { ro -> if (ro) "-o ro" else "-o rw" }),
-        FsDriver("hfsplus", "libhfsfuse.so", "hfsfuse (read-only)", shared = "-o allow_other", args = { _ -> "-o ro" }),   // hfsfuse cannot write
+        // hfsfuse cannot write, so --force (open despite an unclean journal) changes nothing on the volume.
+        FsDriver("hfsplus", "libhfsfuse.so", "hfsfuse (read-only)", shared = "-o allow_other", args = { _ -> "--force -o ro" }),
         // Read-write HFS+. Only asked for when a volume is mounted with Read-only off; hfsfuse stays as the fallback.
         FsDriver("hfsplus-rw", "liblklfuse.so", "lklfuse", shared = "-o allow_other", args = { _ -> "-o type=hfsplus" }),
         FsDriver("udf", "libudffuse.so", "udffuse") { _ -> "-o ro" },
