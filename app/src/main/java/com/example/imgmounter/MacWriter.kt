@@ -439,6 +439,8 @@ private suspend fun writeInstaller(
         val script = listOf(
             track,
             "fail() { echo \"FAIL ${'$'}1\"; [ -n \"${'$'}e\" ] && losetup -d ${'$'}e; [ -n \"${'$'}d\" ] && losetup -d ${'$'}d; $discard; exit 1; }",
+            // Also when the script is stopped from outside: never leave the target attached.
+            "trap '[ -n \"${'$'}e\" ] && losetup -d ${'$'}e 2>/dev/null; [ -n \"${'$'}d\" ] && losetup -d ${'$'}d 2>/dev/null' EXIT",
             "echo 'STEP Preparing the target'",
             prepare,
             sourceCheck,
@@ -458,7 +460,7 @@ private suspend fun writeInstaller(
             if (media) ". ${q(File(work, "copy.sh").path)}"
             else "track ${q(tool)} ${'$'}d ${hfsSectors * 512} ${q(manifest.path)} 2>&1 || fail 'Could not add the installer files'",
             "echo 'STEP Saving everything to the drive. This can take several minutes'",
-            "sync; losetup -d ${'$'}d",
+            "sync; losetup -d ${'$'}d; d=",
             if (usb != null) "blockdev --flushbufs ${q(target)}; blockdev --rereadpt ${q(target)} 2>/dev/null" else ":",
             "echo OK"
         ).joinToString("\n")

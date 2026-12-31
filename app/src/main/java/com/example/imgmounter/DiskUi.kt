@@ -39,9 +39,7 @@ fun SideBar(entries: List<Triple<ImageVector, String, String>>, selected: Int, o
                     color = if (on) cs.secondaryContainer else cs.surfaceContainerLow, modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Surface(color = if (on) cs.primaryContainer else cs.surfaceContainerHigh, shape = RoundedCornerShape(12.dp), modifier = Modifier.size(40.dp)) {
-                            Box(contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(22.dp)) }
-                        }
+                        IconTile(icon, if (on) cs.primary else cs.secondary, 40.dp)
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(name, style = MaterialTheme.typography.bodyLarge)

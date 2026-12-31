@@ -98,8 +98,13 @@ fun rememberUsbBlocks(active: Boolean, refresh: Int): List<UsbBlock> {
 /** What to try when a plugged-in drive doesn't appear. */
 @Composable
 fun UsbHint() {
+    // Says what the phone actually sees, so the person knows what to try.
+    var why by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        while (true) { why = usbProblem(); delay(3000) }
+    }
     Text(
-        "Still nothing? Reconnect the drive and adapter, and check that OTG is switched on.",
+        why.ifEmpty { "Still nothing? Reconnect the drive and adapter, and check that OTG is switched on." },
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
     )
 }

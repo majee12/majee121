@@ -1,5 +1,6 @@
 package com.example.imgmounter
 
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CutCornerShape
@@ -46,7 +47,7 @@ fun IconTile(icon: ImageVector, accent: Color, size: Dp = 44.dp, style: String =
         "mono" -> cs.onSurface
         "ink" -> cs.surface
         // The theme's primary is light in dark mode, where white would not show.
-        else -> if (accent == cs.primary) cs.onPrimary else Color.White
+        else -> if (accent == cs.primary) cs.onPrimary else if (accent.luminance() > 0.45f) Color.Black.copy(alpha = 0.8f) else Color.White
     }
     val shape = when (style) {
         "circle", "tonal", "neon" -> CircleShape

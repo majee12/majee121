@@ -25,7 +25,15 @@ internal suspend fun usbMounted() = listMounts().any { it.file.startsWith("/dev/
 /** Makes sure nothing is using the target. Returns why it can't be checked, or null. */
 internal suspend fun releaseTarget(path: String, usb: UsbBlock?, forMount: Boolean = false): String? {
     val script = if (usb == null) """
-        [ -z "@(losetup -j {{P}} 2>/dev/null)" ] || echo "The image is mounted. Unmount it first"
+        for l in @(losetup -j {{P}} 2>/dev/null | cut -d: -f1); do
+          n=@{l##*/}
+          # A failed or killed run can leave the image attached although nothing uses it. Only that is cleared.
+          if grep -qE "^[^ ]*/@n " /proc/mounts; then echo "The image is mounted. Unmount it first"; break; fi
+          if ls -l /proc/[0-9]*/fd 2>/dev/null | grep -qE "/@n@" || pgrep -f "/@n( |@)" >/dev/null 2>&1; then
+            echo "A program is still using the image, perhaps an earlier run. Restart the phone and try again"; break
+          fi
+          losetup -d "@l" 2>/dev/null || { echo "The image is still attached to @n. Restart the phone and try again"; break; }
+        done
         grep -qxF {{P}} /config/usb_gadget/*/functions/mass_storage*/lun*/file 2>/dev/null && echo "The image is shared over USB. Stop sharing it first"
     """ else """
         case "@(readlink -f /sys/block/{{N}})" in */usb*) ;; *) echo "The USB drive is gone. Tap Refresh"; exit ;; esac

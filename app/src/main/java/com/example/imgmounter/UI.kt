@@ -397,7 +397,10 @@ data class Clip(val items: List<String>, val move: Boolean)
 private fun SheetAction(icon: ImageVector, label: String, tint: Color = MaterialTheme.colorScheme.onSurface, onClick: () -> Unit) {
     ListItem(
         headlineContent = { Text(label, color = tint) },
-        leadingContent = { Icon(icon, null, tint = tint) },
+        leadingContent = {
+            val cs = MaterialTheme.colorScheme
+            IconTile(icon, if (tint == cs.onSurface) cs.primary else tint, 36.dp)
+        },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.clickable(onClick = onClick)
     )
@@ -578,7 +581,7 @@ fun Browse(
                     ) {
                         Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Badge(if (picked) Ic.Check else if (dir) Ic.Folder else FileKind.of(name).icon,
-                                if (picked) cs.primary else if (dir) Hue.Blue else FileKind.of(name).color)
+                                if (picked || dir) cs.primary else FileKind.of(name).color)
                             Spacer(Modifier.width(14.dp))
                             val bytes = sizes[name]
                             Column(Modifier.weight(1f)) {
@@ -807,7 +810,7 @@ fun HfsBrowser(vol: HfsVolume, onDismiss: () -> Unit, onCopy: (List<HEntry>) -> 
                     ListItem(
                         headlineContent = { Text(e.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         supportingContent = { Text(if (e.dir) "Folder" else human(e.size)) },
-                        leadingContent = { Icon(if (e.dir) Ic.Folder else Ic.File, null, tint = if (e.dir) Hue.Blue else Hue.Slate) },
+                        leadingContent = { IconTile(if (e.dir) Ic.Folder else Ic.File, if (e.dir) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, 38.dp) },
                         trailingContent = { IconButton({ onCopy(listOf(e)) }) { Icon(Ic.Copy, "Copy out") } },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable { if (e.dir) stack = stack + (e.id to e.name) }
@@ -885,7 +888,8 @@ fun PathPicker(start: String, pickFile: Boolean, title: String? = null, onDismis
                         modifier = Modifier.fillMaxWidth().pop()
                     ) {
                         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Badge(if (dir) Ic.Folder else if (img) Ic.Disc else Ic.File, if (dir) Hue.Blue else if (img) Hue.Green else Hue.Slate)
+                            Badge(if (dir) Ic.Folder else if (img) Ic.Disc else Ic.File,
+                                if (dir) MaterialTheme.colorScheme.primary else if (img) FileKind.DiskImage.color else MaterialTheme.colorScheme.outline)
                             Spacer(Modifier.width(14.dp))
                             Text(nm, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }

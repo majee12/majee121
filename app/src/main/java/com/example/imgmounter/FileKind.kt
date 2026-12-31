@@ -1,5 +1,8 @@
 package com.example.imgmounter
 
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.runtime.Composable
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 
@@ -28,11 +31,15 @@ enum class FileKind(val label: String, private val ext: String) {
         else -> Ic.File
     }
 
-    val color: Color get() = when (this) {
-        DiskImage -> Hue.Green
-        Photo, Video, Audio -> Hue.Orange
-        Archive, App, Package, Document -> Hue.Blue
-        else -> Hue.Slate
+    /** The tile colour in file lists. It follows the app theme, including wallpaper colours. */
+    val color: Color @Composable get() {
+        val cs = MaterialTheme.colorScheme
+        return when (this) {
+            DiskImage -> cs.tertiary
+            Photo, Video, Audio -> lerp(cs.primary, cs.tertiary, 0.5f)
+            Archive, App, Package, Document -> cs.secondary
+            else -> cs.outline
+        }
     }
 
     companion object {

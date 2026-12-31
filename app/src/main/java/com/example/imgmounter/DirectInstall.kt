@@ -35,7 +35,17 @@ data class UsbBlock(val name: String, val sectors: Long, val model: String) {
  * whose sysfs path goes through a USB controller are ever listed.
  */
 suspend fun usbBlocks(): List<UsbBlock> {
+    // A drive can be left without its kernel driver, for example after an app that took it over was closed.
+    // Restarting the driver brings the disk back without unplugging. A drive in use has a driver and is left alone.
     val script = """
+        new=
+        for i in /sys/bus/usb/devices/*:*; do
+          [ "@(cat @i/bInterfaceClass 2>/dev/null)" = 08 ] && [ ! -e @i/driver ] || continue
+          for d in usb-storage uas; do
+            echo "@{i##*/}" 2>/dev/null > /sys/bus/usb/drivers/@d/bind && { new=1; break; }
+          done
+        done
+        [ -n "@new" ] && sleep 3
         for s in /sys/block/sd*; do
           case "@(readlink -f @s)" in */usb*)
             [ "@(cat @s/queue/logical_block_size)" = 512 ] && echo "@{s##*/}|@(cat @s/size)|@(cat @s/device/vendor) @(cat @s/device/model)" ;;
@@ -47,6 +57,32 @@ suspend fun usbBlocks(): List<UsbBlock> {
         val p = it.split("|")
         val sectors = p.getOrNull(1)?.trim()?.toLongOrNull() ?: 0L
         if (p.size == 3 && sectors > 0 && p[0].matches(Regex("sd[a-z]+"))) UsbBlock(p[0], sectors, p[2].trim()) else null
+    }
+}
+
+/** Why [usbBlocks] found nothing, in words for the person holding the phone. */
+suspend fun usbProblem(): String {
+    val script = """
+        for i in /sys/bus/usb/devices/*:*; do
+          [ "@(cat @i/bInterfaceClass 2>/dev/null)" = 08 ] || continue
+          d=@(readlink @i/driver 2>/dev/null)
+          echo "IF|@{d##*/}"
+        done
+        for s in /sys/block/sd*; do
+          case "@(readlink -f @s)" in */usb*) echo "BLK|@(cat @s/queue/logical_block_size)|@(cat @s/size)" ;; esac
+        done
+    """.trimIndent().replace("@", "$")
+    val (_, out) = Root.run(ns(script))
+    val found = out.lines().map { it.split("|") }
+    val drivers = found.filter { it[0] == "IF" }.map { it.getOrElse(1) { "" } }
+    val disks = found.filter { it[0] == "BLK" && it.size == 3 }
+    return when {
+        disks.any { it[2] == "0" } -> "The USB adapter or reader is connected but reports no storage. Check the card or drive in it."
+        disks.any { it[1] != "512" } -> "This drive uses 4K sectors, which isn't supported. Use a different drive."
+        drivers.isEmpty() -> "The phone doesn't detect a USB drive. Reseat the drive and OTG adapter, and turn on OTG in the phone's settings if it has that switch."
+        "usbfs" in drivers -> "Another app or flashing screen is holding the drive. Close it, then unplug the drive and plug it in again."
+        drivers.any { it.isEmpty() } -> "The drive is detected, but the phone's USB storage driver won't start. Unplug it and plug it in again."
+        else -> "The drive is detected, but the phone hasn't made a disk for it yet. Unplug it and plug it in again."
     }
 }
 
