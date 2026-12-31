@@ -151,8 +151,7 @@ private suspend fun clearWork(work: File): String? {
 }
 
 private suspend fun writeInstaller(
-    libDir: String, src: File?, picked: File?, appDir: File?, usb: UsbBlock?, image: String, onWriting: () -> Unit, report: (String) -> Unit, progress: (Float) -> Unit
-): String = withContext(Dispatchers.IO) {
+    libDir: String, src: File?, picked: File?, appDir: File?, usb: UsbBlock?, image: String, slot: Slot?, onWriting: () -> Unit, report: (String) -> Unit, progress: (Float) -> Unit): String = withContext(Dispatchers.IO) {
     val running = coroutineContext
     // Every new step first checks for Cancel.
     val step: (String) -> Unit = { running.ensureActive(); report(it) }
@@ -389,7 +388,8 @@ private suspend fun writeInstaller(
         // Layout: GPT, a 200 MB EFI partition, then the installer volume.
         val espStart = 2048L
         val espSectors = 409600L
-        val hfsStart = espStart + espSectors
+        // In one-partition mode only that partition is written; the table and the other partitions stay.
+        val hfsStart = slot?.start ?: (espStart + espSectors)
         val allLines = manifest.readLines()
         step("Measuring the installer files")
         measureSources(allLines, work)
@@ -397,10 +397,14 @@ private suspend fun writeInstaller(
             else appBytes + shared.sumOf { it.second.length() } + hfs.size
         val label = if (media) app!!.removeSuffix(".app") else "Install macOS"
         val wanted = (content + (1L shl 30)) / 512 / 2048 * 2048
-        val disk = usb?.sectors ?: (hfsStart + wanted + 2048)
-        val hfsSectors = (disk - 34 - hfsStart) / 2048 * 2048
-        if (hfsSectors < wanted) return@withContext "Failed: the drive is too small. Use ${if (media) "32" else "16"} GB or more"
-        if (usb == null && File(image).exists()) return@withContext "Failed: $image already exists. Choose another name"
+        val disk = usb?.sectors ?: if (slot != null) File(image).length() / 512 else hfsStart + wanted + 2048
+        val hfsSectors = if (slot != null) slot.sectors / 2048 * 2048 else (disk - 34 - hfsStart) / 2048 * 2048
+        if (slot != null && (slot.esp || slot !in gptSlots(usb?.path ?: realPath(image)) || slot.start + slot.sectors > disk))
+            return@withContext "Failed: that partition changed, is the EFI partition or runs past the end. Tap Refresh. Nothing was erased"
+        if (usb == null && File(image).canonicalPath.startsWith(work.canonicalPath + "/"))
+            return@withContext "Failed: move the image out of ${work.path} first. Nothing was erased"
+        if (hfsSectors < wanted) return@withContext "Failed: the ${if (slot != null) "partition" else "drive"} is too small. It needs ${human(wanted * 512)}"
+        if (usb == null && slot == null && File(image).exists()) return@withContext "Failed: $image already exists. Choose another name"
         val layout = mutableListOf(GptPart(GPT_ESP, espStart, espSectors, "EFI"))
         layout.add(GptPart(GPT_HFS, hfsStart, hfsSectors, label))
         val (head, tail) = gptLayoutN(layout, disk)
@@ -421,29 +425,32 @@ private suspend fun writeInstaller(
             "dd if=${q(first.path)} of=${'$'}d bs=4096 conv=notrunc 2>/dev/null || fail 'Could not format the installer volume'\n" +
                 "dd if=${q(last.path)} of=${'$'}d bs=512 seek=${(bytes - 1024) / 512} conv=notrunc 2>/dev/null || fail 'Could not format the installer volume'"
         }
-        if (usb != null) releaseTarget(usb.path, usb)?.let { return@withContext "Failed: $it" }
+        if (usb != null || slot != null) releaseTarget(usb?.path ?: realPath(image), usb)?.let { return@withContext "Failed: $it" }
         step("Writing the installer. This takes a long time; don't unplug anything.")
-        val prepare = if (usb == null) "truncate -s ${disk * 512} ${q(target)} || fail 'Could not create the image (FAT32 storage cannot hold it)'"
+        val prepare = if (usb == null && slot != null) "[ -f ${q(target)} ] || fail 'The image is gone'"
+        else if (usb == null) "truncate -s ${disk * 512} ${q(target)} || fail 'Could not create the image (FAT32 storage cannot hold it)'"
         else "[ \"$(cat /sys/block/${usb.name}/queue/logical_block_size)\" = 512 ] || fail '4K-sector drives are not supported'"
         val sourceCheck = appDir?.let { "[ -f ${q(realPath(File(it, "Contents/Info.plist").path))} ] || fail 'The installer app is missing or is on the drive being erased'" } ?: ":"
         // Runs a command and reports every second how much it has read, as the only sign of life on a huge file.
         val track = "track() { \"${'$'}@\" & P=${'$'}!; while kill -0 ${'$'}P 2>/dev/null; do sleep 1; " +
             "set -- ${'$'}(grep '^rchar' /proc/${'$'}P/io 2>/dev/null); [ -n \"${'$'}2\" ] && echo \"AT ${'$'}2\"; done; wait ${'$'}P; }"
         // A failed run must not leave a half-written image behind. It is ours: an existing file is never reused.
-        val discard = if (usb == null) "rm -f ${q(target)}" else ":"
+        val discard = if (usb == null && slot == null) "rm -f ${q(target)}" else ":"
         val script = listOf(
             track,
             "fail() { echo \"FAIL ${'$'}1\"; [ -n \"${'$'}e\" ] && losetup -d ${'$'}e; [ -n \"${'$'}d\" ] && losetup -d ${'$'}d; $discard; exit 1; }",
             "echo 'STEP Preparing the target'",
             prepare,
             sourceCheck,
-            "echo 'STEP Writing the partition table'",
-            "dd if=${q(headFile.path)} of=${q(target)} bs=512 conv=notrunc 2>/dev/null || fail 'Could not write the partition table'",
-            "dd if=${q(tailFile.path)} of=${q(target)} bs=512 seek=${disk - 33} conv=notrunc 2>/dev/null || fail 'Could not write the backup table'",
-            "echo 'STEP Formatting the EFI partition'",
-            "e=${'$'}(losetup -f); losetup -o ${espStart * 512} -S ${espSectors * 512} ${'$'}e ${q(target)} || fail 'No loop device'",
-            "newfs_msdos -F 32 -L EFI ${'$'}e >/dev/null 2>&1",
-            "losetup -d ${'$'}e; e=",
+            *(if (slot != null) emptyArray() else arrayOf(
+                "echo 'STEP Writing the partition table'",
+                "dd if=${q(headFile.path)} of=${q(target)} bs=512 conv=notrunc 2>/dev/null || fail 'Could not write the partition table'",
+                "dd if=${q(tailFile.path)} of=${q(target)} bs=512 seek=${disk - 33} conv=notrunc 2>/dev/null || fail 'Could not write the backup table'",
+                "echo 'STEP Formatting the EFI partition'",
+                "e=${'$'}(losetup -f); losetup -o ${espStart * 512} -S ${espSectors * 512} ${'$'}e ${q(target)} || fail 'No loop device'",
+                "newfs_msdos -F 32 -c 2 -L EFI ${'$'}e >/dev/null 2>&1 || fail 'Could not format the EFI partition'",
+                "losetup -d ${'$'}e; e="
+            )),
             "d=${'$'}(losetup -f); losetup -o ${hfsStart * 512} -S ${hfsSectors * 512} ${'$'}d ${q(target)} || fail 'No loop device'",
             if (media) "echo 'STEP Formatting the installer volume'" else "echo 'STEP Copying the startup system'",
             fillVolume,
@@ -452,6 +459,7 @@ private suspend fun writeInstaller(
             else "track ${q(tool)} ${'$'}d ${hfsSectors * 512} ${q(manifest.path)} 2>&1 || fail 'Could not add the installer files'",
             "echo 'STEP Saving everything to the drive. This can take several minutes'",
             "sync; losetup -d ${'$'}d",
+            if (usb != null) "blockdev --flushbufs ${q(target)}; blockdev --rereadpt ${q(target)} 2>/dev/null" else ":",
             "echo OK"
         ).joinToString("\n")
         // Progress by bytes: hfsedit names each file as it starts it.
@@ -496,7 +504,9 @@ private suspend fun writeInstaller(
                 else -> false
             }
         }
-        if (code == 0 && out.lines().any { it == "OK" } && media)
+        val marked = if (slot != null && code == 0 && out.lines().any { it == "OK" }) markHfs(usb?.path ?: target, slot, work) else null
+        if (marked != null) "Failed: the installer was written, but $marked, so the Mac may not show it"
+        else if (code == 0 && out.lines().any { it == "OK" } && media)
             "Installer written to ${usb?.title ?: image}. Hold Option while the Mac starts (on a PC, use your OpenCore menu) " +
                 "and pick $label. The installer opens by itself. On a Mac with a T2 chip, first allow booting from external " +
                 "media: start with Command-R and open Startup Security Utility."
@@ -529,7 +539,6 @@ fun MacWriterCard(newer: Boolean) {
     var searching by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     var toUsb by remember { mutableStateOf(true) }
-    var drives by remember { mutableStateOf<List<UsbBlock>>(emptyList()) }
     var drive by remember { mutableStateOf<UsbBlock?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     var running by remember { mutableStateOf(false) }
@@ -544,7 +553,19 @@ fun MacWriterCard(newer: Boolean) {
     val image = freeImage(imageName)
     // The name in use, so the card doesn't move on to the next free one while the file is being written.
     var saving by remember { mutableStateOf("") }
-    LaunchedEffect(refresh) { drive = null; drives = usbBlocks() }
+    val drives = rememberUsbBlocks(true, refresh)
+    var onePartition by remember { mutableStateOf(false) }
+    var slots by remember { mutableStateOf<List<Slot>>(emptyList()) }
+    var slot by remember { mutableStateOf<Slot?>(null) }
+    var intoImage by remember { mutableStateOf(false) }
+    var oldImage by remember { mutableStateOf("") }
+    // True when only one partition of the chosen drive or image is to be written.
+    val part = if (toUsb) onePartition else intoImage
+    LaunchedEffect(toUsb, drive, intoImage, oldImage, refresh, running) {
+        if (!running) { val path = if (toUsb) drive?.path else oldImage.takeIf { intoImage && it.isNotBlank() }?.let { realPath(it) }
+            slots = path?.let { gptSlots(it) } ?: emptyList(); slot = slots.firstOrNull { it == slot } }
+    }
+    LaunchedEffect(drives) { drive = drives.firstOrNull { it == drive } }
     var folders by remember { mutableStateOf<List<File>>(emptyList()) }
     var folder by remember { mutableStateOf<File?>(null) }
     LaunchedEffect(newer, refresh) {
@@ -588,14 +609,14 @@ fun MacWriterCard(newer: Boolean) {
         }
         val usb = if (toUsb) drive ?: return else null
         // Looked up again on tap: files may have been added or deleted since the card was drawn.
-        val image = freeImage(imageName)
+        val image = if (!toUsb && intoImage) oldImage else freeImage(imageName)
         saving = image
         val keys = arrayOf(Locks.MAC_WORK, if (usb != null) Locks.DRIVE else Locks.file(image))
         Locks.take("the Mac installer", *keys)?.let { result = it; return }
         running = true; writing = false; result = ""; frac = -1f; Live.clear()
         job = Background.scope.launch {
             try {
-                Background.working(ctx) { result = writeInstaller(ctx.applicationInfo.nativeLibraryDir, src, picked, appDir, usb, image, { writing = true }, { phase = it }) { frac = it } }
+                Background.working(ctx) { result = writeInstaller(ctx.applicationInfo.nativeLibraryDir, src, picked, appDir, usb, image, if (part) slot ?: return else null, { writing = true }, { phase = it }) { frac = it } }
             } catch (e: CancellationException) {
                 result = "Cancelled. Nothing was written to the target"
                 throw e
@@ -633,7 +654,10 @@ fun MacWriterCard(newer: Boolean) {
                 PopChip(!toUsb, { toUsb = false }, { Text(".img file") })
             }
             if (toUsb) {
-                if (drives.isEmpty()) Text("No USB drive found. Connect one of 16 GB or more (32 GB for Big Sur and newer).")
+                if (drives.isEmpty()) {
+                    Text("No USB drive found. Connect one of 16 GB or more (32 GB for Big Sur and newer).")
+                    UsbHint()
+                }
                 drives.forEach { d ->
                     Row(Modifier.fillMaxWidth().clickable(enabled = !running) { drive = d }, verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(drive == d, { drive = d }, enabled = !running)
@@ -641,10 +665,26 @@ fun MacWriterCard(newer: Boolean) {
                     }
                 }
                 OutlinedButton({ refresh++ }, enabled = !running) { Text("Refresh") }
-            } else Text("Saves Download/${File(if (running) saving else image).name}")
-            val blocked = if (running) null else Locks.blocked(Locks.MAC_WORK, if (toUsb) Locks.DRIVE else Locks.file(image))
+                if (drive != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PopChip(!onePartition, { onePartition = false }, { Text("Whole drive") })
+                        PopChip(onePartition, { onePartition = true }, { Text("One partition") })
+                    }
+                    if (onePartition) SlotList(slots, slot, running) { slot = it }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PopChip(!intoImage, { if (!running) { intoImage = false; slot = null } }, { Text("New image") })
+                    PopChip(intoImage, { if (!running) { intoImage = true; slot = null } }, { Text("Partition in an image") })
+                }
+                if (intoImage) {
+                    PathField(oldImage, "Image with a GPT partition", true, setOf("img")) { if (!running) { oldImage = it; slot = null } }
+                    if (oldImage.isNotBlank()) SlotList(slots, slot, running) { slot = it }
+                } else Text("Saves Download/${File(if (running) saving else image).name}")
+            }
+            val blocked = if (running) null else Locks.blocked(Locks.MAC_WORK, if (toUsb) Locks.DRIVE else Locks.file(if (intoImage && oldImage.isNotBlank()) oldImage else image))
             blocked?.let { Text(it) }
-            Button({ if (toUsb) confirm = true else start() }, Modifier.fillMaxWidth(), enabled = !running && blocked == null && missingTools.isEmpty() && (!toUsb || drive != null)) {
+            Button({ if (toUsb || part) confirm = true else start() }, Modifier.fillMaxWidth(), enabled = !running && blocked == null && missingTools.isEmpty() && (!toUsb || drive != null) && (!part || slot != null)) {
                 Text("Create installer")
             }
             if (running) OperationScreen("Creating installer…", listOf("Create"), 0, phase, frac,
@@ -654,9 +694,22 @@ fun MacWriterCard(newer: Boolean) {
     }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
-        title = { Text("Erase the USB drive?") },
-        text = { Text("Everything on ${drive?.title ?: "the drive"} will be lost.") },
+        title = { Text(if (part) "Erase this partition?" else "Erase the USB drive?") },
+        text = { Text(if (part) "Everything on partition ${slot?.title} will be lost. Other partitions are kept." else "Everything on ${drive?.title ?: "the drive"} will be lost.") },
         confirmButton = { TextButton({ confirm = false; start() }) { Text("Erase and create") } },
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } }
     )
+}
+
+/** The partitions that can be written to; the EFI partition is left out. */
+@Composable
+private fun SlotList(slots: List<Slot>, chosen: Slot?, running: Boolean, onPick: (Slot) -> Unit) {
+    val usable = slots.filterNot { it.esp }
+    if (usable.isEmpty()) Text("No usable partition. It must use GPT and already be partitioned.")
+    usable.forEach { p ->
+        Row(Modifier.fillMaxWidth().clickable(enabled = !running) { onPick(p) }, verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(chosen == p, { onPick(p) }, enabled = !running)
+            Text(p.title)
+        }
+    }
 }

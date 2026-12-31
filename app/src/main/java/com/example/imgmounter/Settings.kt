@@ -3,6 +3,11 @@ package com.example.imgmounter
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -95,44 +100,89 @@ private fun LookSettings() {
     Slider(Prefs.bubbleOpacity, { Prefs.bubbleOpacity = it }, valueRange = 0.2f..1f, onValueChangeFinished = { Prefs.save() })
 }
 
+/** A card in a group: round corners at the ends of the group, nearly square between neighbours. */
+@Composable
+private fun SettingCard(
+    icon: ImageVector, title: String, subtitle: String, first: Boolean = false, last: Boolean = false,
+    onClick: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}, below: @Composable ColumnScope.() -> Unit = {}
+) {
+    val top = if (first) 28.dp else 6.dp
+    val bottom = if (last) 28.dp else 6.dp
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(top, top, bottom, bottom),
+        modifier = Modifier.fillMaxWidth().padding(bottom = if (last) 14.dp else 3.dp)
+    ) {
+        Column {
+            Row(
+                Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.size(38.dp)) {
+                    Box(contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer) }
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                trailing()
+            }
+            below()
+        }
+    }
+}
+
+@Composable
+private fun SwitchCard(icon: ImageVector, title: String, subtitle: String, on: Boolean, first: Boolean = false, last: Boolean = false, set: (Boolean) -> Unit) {
+    SettingCard(icon, title, subtitle, first, last, onClick = { set(!on); Prefs.save() }, trailing = { Switch(on, { set(it); Prefs.save() }) })
+}
+
+@Composable
+private fun Value(text: String) = Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+
 @Composable
 fun SettingsDialog(onClose: () -> Unit) {
     val ctx = LocalContext.current
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Settings") },
-        confirmButton = { TextButton(onClose) { Text("Done") } },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("Theme", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("system", "light", "dark").forEach {
-                        PopChip(Prefs.theme == it, { Prefs.theme = it; Prefs.save() }, { Text(it.replaceFirstChar(Char::uppercase)) })
+    var themeMenu by remember { mutableStateOf(false) }
+    var looks by remember { mutableStateOf(false) }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                IconButton(onClose, Modifier.padding(top = 8.dp)) { Icon(Ic.Close, "Close settings") }
+                Text("Settings", style = MaterialTheme.typography.displayMedium, modifier = Modifier.padding(top = 24.dp, bottom = 20.dp))
+
+                SettingCard(Ic.Palette, "Theme", "Choose the app theme mode.", first = true, onClick = { themeMenu = true }, trailing = {
+                    Box {
+                        Value(Prefs.theme.replaceFirstChar(Char::uppercase))
+                        DropdownMenu(themeMenu, { themeMenu = false }) {
+                            listOf("system", "light", "dark").forEach {
+                                DropdownMenuItem({ Text(it.replaceFirstChar(Char::uppercase)) }, { Prefs.theme = it; Prefs.save(); themeMenu = false })
+                            }
+                        }
                     }
+                })
+                SwitchCard(Ic.Photo, "Wallpaper colors", "Material You, on Android 12 and newer.", Prefs.dynamicColor) { Prefs.dynamicColor = it }
+                SwitchCard(Ic.Disc, "Pure black", "True black in the dark theme.", Prefs.black) { Prefs.black = it }
+                SettingCard(Ic.Apps, "Progress looks", "Progress bar and floating bar style.", last = true, onClick = { looks = !looks },
+                    trailing = { Value(if (looks) "Hide" else "Show") }) {
+                    if (looks) Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) { LookSettings() }
                 }
-                Toggle("Wallpaper colors (Android 12+)", Prefs.dynamicColor) { Prefs.dynamicColor = it }
-                Toggle("Pure black in dark theme", Prefs.black) { Prefs.black = it }
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                LookSettings()
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Text("Files", style = MaterialTheme.typography.titleSmall)
-                Toggle("Show hidden files", Prefs.showHidden) { Prefs.showHidden = it }
-                Toggle("Folders first", Prefs.foldersFirst) { Prefs.foldersFirst = it }
-                Toggle("Calculate folder sizes", Prefs.folderSizes) { Prefs.folderSizes = it }
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Text("Mounting", style = MaterialTheme.typography.titleSmall)
-                Toggle("Mount read-write by default", Prefs.writable) { Prefs.writable = it }
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Text("Background", style = MaterialTheme.typography.titleSmall)
-                Toggle("Always keep running (persistent notification)", Prefs.keepRunning) {
+
+                SwitchCard(Ic.File, "Show hidden files", "Files whose names start with a dot.", Prefs.showHidden, first = true) { Prefs.showHidden = it }
+                SwitchCard(Ic.Folder, "Folders first", "List folders above files.", Prefs.foldersFirst) { Prefs.foldersFirst = it }
+                SwitchCard(Ic.Sort, "Folder sizes", "Calculate and show how big folders are.", Prefs.folderSizes, last = true) { Prefs.folderSizes = it }
+
+                SwitchCard(Ic.Disc, "Mount read-write", "Allow writing to mounted images by default.", Prefs.writable, first = true, last = true) { Prefs.writable = it }
+
+                SwitchCard(Ic.Play, "Always keep running", "Shows a persistent notification.", Prefs.keepRunning, first = true) {
                     Prefs.keepRunning = it
                     if (it) Background.startService(ctx)
                 }
-                Text("Long jobs always show a notification while they run.", style = MaterialTheme.typography.bodySmall)
-                // Read again each time the dialog is rebuilt, for after the system prompt.
-                if (Background.batteryUnrestricted(ctx)) Text("Battery use is unrestricted.", style = MaterialTheme.typography.bodySmall)
-                else OutlinedButton({ Background.askBattery(ctx); onClose() }) { Text("Allow unrestricted battery use") }
+                // Read again each time the screen is rebuilt, for after the system prompt.
+                val free = Background.batteryUnrestricted(ctx)
+                SettingCard(Ic.Check, "Battery use", if (free) "Unrestricted." else "Tap to allow unrestricted battery use.", last = true,
+                    onClick = if (free) null else ({ Background.askBattery(ctx); onClose() }))
+                Spacer(Modifier.height(24.dp))
             }
         }
-    )
+    }
 }
