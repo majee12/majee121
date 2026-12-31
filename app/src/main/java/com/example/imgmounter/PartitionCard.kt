@@ -235,7 +235,7 @@ fun PartitionCard() {
                     if (e != null) DetailRow("Type", Parts.typeName(t.scheme, e.type) + (if (e.logical) " (logical)" else "") + (if (e.active) " · active" else ""))
                     DetailRow("Starts at", "sector ${r.start}")
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (r.free) FilledTonalButton({
                         mb = (r.count / 2048).toString(); fs = "exfat"; label = ""; ask = "new"
                     }, enabled = editable) { Text("New partition…") }
@@ -279,7 +279,7 @@ fun PartitionCard() {
 
             HorizontalDivider(color = cs.outlineVariant)
             Text("Recovery", style = MaterialTheme.typography.titleSmall)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(false to "Find lost partitions", true to "Deep search").forEach { (deep, name) ->
                     OutlinedButton({
                         task(if (deep) "Searching every sector…" else "Searching for partitions…", false) { d, _ ->
@@ -331,7 +331,7 @@ fun PartitionCard() {
 
             HorizontalDivider(color = cs.outlineVariant)
             Text("Partition table", style = MaterialTheme.typography.titleSmall)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton({ task("Saving the table…", false) { d, _ -> "Saved to " + saveTable(d, "manual") } }, enabled = !running) { Text("Back up table") }
                 OutlinedButton({ file = ""; ask = "restore" }, enabled = !running) { Text("Restore table…") }
                 OutlinedButton({ scheme = Scheme.GPT; ask = "table" }, enabled = !running) { Text("New table…", color = cs.error) }
@@ -370,7 +370,7 @@ fun PartitionCard() {
                     "new", "format" -> {
                         if (ask == "format") Text("Everything on it will be erased.", color = cs.error)
                         if (ask == "new") OutlinedTextField(mb, { mb = it.filter(Char::isDigit).take(9) }, label = { Text("Size (MB)") }, singleLine = true)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (ask == "new") PopChip(fs == "", { fs = "" }, { Text("Don't format") })
                             FORMATS.forEach { (k, n) -> PopChip(fs == k, { fs = k }, { Text(n) }) }
                         }
@@ -378,7 +378,7 @@ fun PartitionCard() {
                     }
                     "change" -> {
                         if (now.table.scheme != Scheme.MBR) OutlinedTextField(label, { label = it.take(31) }, singleLine = true, label = { Text("Name") })
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Parts.types(now.table.scheme).forEach { (k, n) -> PopChip(type == k, { type = k }, { Text(n) }) }
                         }
                         if (now.table.scheme == Scheme.MBR) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -394,7 +394,7 @@ fun PartitionCard() {
                     }
                     "carve" -> {
                         Text("Reads the selected block sector by sector and saves whole files to IMGMounter/Recovered on the phone. Works after formatting, but names are lost and fragmented files come out broken.")
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Recover.KINDS.forEach { k -> PopChip(k in kinds, { kinds = if (k in kinds) kinds - k else kinds + k }, { Text(k) }) }
                         }
                     }
@@ -404,7 +404,7 @@ fun PartitionCard() {
                     }
                     else -> {
                         Text("All partitions disappear from the table. Their data is not wiped, but treat it as lost.", color = cs.error)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             PopChip(scheme == Scheme.GPT, { scheme = Scheme.GPT }, { Text("GPT (PC and Mac)") })
                             PopChip(scheme == Scheme.MBR, { scheme = Scheme.MBR }, { Text("MBR") })
                             PopChip(scheme == Scheme.APM, { scheme = Scheme.APM }, { Text("Apple map (old Macs)") })

@@ -153,7 +153,7 @@ fun VentoyCard() {
             Text(online + (cached?.let { " · on this phone: $it" } ?: ""), style = MaterialTheme.typography.bodyMedium)
             OutlinedButton({ check++ }) { Text("Check again") }
             Text("Work on", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PopChip(!useImage, { useImage = false; found = null }, { Text("USB drive") })
                 PopChip(useImage, { useImage = true; found = null }, { Text("Existing .img") })
             }
@@ -170,7 +170,7 @@ fun VentoyCard() {
             }
             OutlinedButton({ drives = listUsbDrives(ctx); sel = 0; found = null }, enabled = !running) { Text("Refresh") }
             Text("Partition scheme for a new install", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PopChip(!gpt, { gpt = false }, { Text("MBR") })
                 PopChip(gpt, { gpt = true }, { Text("GPT") })
             }

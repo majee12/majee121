@@ -558,7 +558,7 @@ fun Browse(
         }
         // Swipe down on the list to read the folder again.
         PullToRefreshBox(isRefreshing = refreshing, onRefresh = { refreshing = true; tick++ }, modifier = Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 err?.let { item { Text(it, Modifier.padding(16.dp), color = cs.error) } }
                 if (err == null && shown.isEmpty() && !busySearch) item { Text(if (query.isBlank()) "Empty folder" else "No matches", Modifier.padding(16.dp), color = cs.onSurfaceVariant) }
                 itemsIndexed(shown, key = { _, n -> n }) { i, n ->
@@ -755,14 +755,14 @@ fun MountDialog(
                     }
                 }
                 Text("Filesystem", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("auto", "iso9660", "udf", "ext4", "vfat", "exfat", "ntfs3", "hfsplus", "hfs", "apfs").forEach {
                         PopChip(fs == it, { fs = it }, { Text(it) })
                     }
                 }
                 if (eff in setOf("hfsplus", "hfs"))
                     Text("HFS+ needs kernel support. If mounting fails, use Extract (read-only copy).", style = MaterialTheme.typography.bodySmall, color = cs.primary)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton({ onBrowse(part) }) { Text("Browse (no mount)") }
                     OutlinedButton(onProperties) { Text("Properties and format") }
                     OutlinedButton(onExtract) { Text("Extract") }
@@ -948,7 +948,7 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
     )
     val eff = if (mode == 2) "hfsplus" else fs
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             PopChip(mode == 0, { mode = 0 }, { Text("New image") })
             PopChip(mode == 1, { mode = 1 }, { Text("Format existing") })
             PopChip(mode == 2, { mode = 2 }, { Text("From folder (HFS+)") })
@@ -989,7 +989,7 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
                     Badge(Ic.Folder, Hue.Blue); Spacer(Modifier.width(14.dp)); Text(if (mode == 2) "Format" else "Format as", style = MaterialTheme.typography.titleMedium)
                 }
                 if (mode == 2) Text("HFS+ (macOS), written by the app's own engine. No kernel driver needed to create it.", style = MaterialTheme.typography.bodyMedium)
-                else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     types.forEach { (id, text) -> PopChip(fs == id, { fs = id }, { Text(text) }) }
                 }
                 if (eff == "hfsplus") Text("Built-in formatter (experimental). Check the result with fsck.hfsplus or on a Mac before trusting it.", style = MaterialTheme.typography.bodySmall, color = cs.primary)
@@ -1070,7 +1070,7 @@ fun UsbScreen(
                     Text("Present as CD-ROM", Modifier.weight(1f)); Switch(cd, { cd = it })
                 }
                 Text("USB method", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("auto" to "Auto", "setprop" to "setprop", "configfs" to "configfs", "legacy" to "Legacy").forEach { (id, t) ->
                         PopChip(mode == id, { mode = id }, { Text(t) })
                     }

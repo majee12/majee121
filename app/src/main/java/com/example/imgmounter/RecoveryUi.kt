@@ -34,7 +34,7 @@ fun RecoveryCard() {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Startup system", style = MaterialTheme.typography.titleMedium)
             Text("Usually not needed: the app first builds the startup system from the installer. Download it only if creating the installer asks for it.")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 RECOVERY_RELEASES.forEachIndexed { i, r ->
                     PopChip(pick == i, { if (!running) { pick = i; result = "" } }, { Text("${r.major} ${r.name}") })
                 }

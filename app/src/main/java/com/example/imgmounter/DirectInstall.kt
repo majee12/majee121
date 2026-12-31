@@ -394,7 +394,7 @@ fun DirectInstallCard() {
             if (keeping) Text("The disk keeps its own partition scheme. GPT and MBR are detected from it.", style = MaterialTheme.typography.bodySmall)
             if (!keeping) {
                 Text("Partition scheme", style = MaterialTheme.typography.labelMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PopChip(!mbr, { mbr = false; legacyOnly = false }, { Text("GPT") })
                     PopChip(mbr && !legacyOnly, { mbr = true; legacyOnly = false }, { Text("MBR") })
                     PopChip(mbr && legacyOnly, { mbr = true; legacyOnly = true }, { Text("Legacy only (old Mac)") })
@@ -403,7 +403,7 @@ fun DirectInstallCard() {
             }
             PathField(source, "Windows ISO, install.wim or install.esd", true) { source = it; sourceDir = "" }
             PathField(sourceDir, "or extracted Windows folder", false) { sourceDir = it; source = "" }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PopChip(!toUsb && !existing, { toUsb = false; existing = false }, { Text("New disk") })
                 PopChip(!toUsb && existing, { toUsb = false; existing = true }, { Text("Existing .img") })
                 PopChip(toUsb, { toUsb = true }, { Text("USB drive (OTG)") })

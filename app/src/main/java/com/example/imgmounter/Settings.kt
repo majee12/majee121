@@ -75,7 +75,7 @@ private fun Toggle(title: String, on: Boolean, set: (Boolean) -> Unit) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LookChips(chosen: String, set: (String) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         LOOK_CHOICES.forEach { (id, name) -> PopChip(chosen == id, { set(id); Prefs.save() }, { Text(name) }) }
     }
 }

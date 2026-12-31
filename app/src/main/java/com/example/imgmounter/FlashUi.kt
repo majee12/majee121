@@ -111,16 +111,18 @@ fun FlashScreen() {
     }
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PopChip(!disks && !mac && !repair && !efi && !dmg && !ventoy && !wtg, { disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = false; wtg = false }, { Text("Bootable ISO (UEFI)") })
-            PopChip(!disks && !mac && !repair && !efi && !dmg && !ventoy && wtg, { disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = false; wtg = true }, { Text("Windows To Go") })
-            PopChip(!disks && !mac && !repair && !efi && !dmg && ventoy, { disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = true }, { Text("Ventoy") })
-            PopChip(!disks && !mac && !repair && efi, { disks = false; mac = false; repair = false; dmg = false; efi = true }, { Text("EFI / OpenCore") })
-            PopChip(!disks && !mac && !repair && dmg, { disks = false; mac = false; repair = false; dmg = true; efi = false; ventoy = false }, { Text("DMG → IMG") })
-            PopChip(!disks && !mac && repair, { disks = false; mac = false; repair = true }, { Text("Check & repair") })
-            PopChip(!disks && mac, { disks = false; mac = true }, { Text("macOS installer") })
-            PopChip(disks, { disks = true }, { Text("Partitions & recovery") })
-        }
+        FlashMenu(
+            listOf(
+                FlashTool("Bootable ISO", Ic.Disc, !disks && !mac && !repair && !efi && !dmg && !ventoy && !wtg) { disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = false; wtg = false },
+                FlashTool("Windows To Go", Ic.Apps, !disks && !mac && !repair && !efi && !dmg && !ventoy && wtg) { disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = false; wtg = true },
+                FlashTool("Ventoy", Ic.Usb, !disks && !mac && !repair && !efi && !dmg && ventoy) { disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = true },
+                FlashTool("EFI / OpenCore", Ic.Flash, !disks && !mac && !repair && efi) { disks = false; mac = false; repair = false; dmg = false; efi = true },
+                FlashTool("DMG → IMG", Ic.Copy, !disks && !mac && !repair && dmg) { disks = false; mac = false; repair = false; dmg = true; efi = false; ventoy = false },
+                FlashTool("Check & repair", Ic.Check, !disks && !mac && repair) { disks = false; mac = false; repair = true },
+                FlashTool("macOS installer", Ic.Laptop, !disks && mac) { disks = false; mac = true },
+                FlashTool("Partitions", Ic.Archive, disks) { disks = true }
+            )
+        )
         // Bootable ISO uses the controls below; every other mode has its own card.
         DownloadsCard()
         val section = when { disks -> "disks"; mac -> "mac"; repair -> "repair"; dmg -> "dmg"; efi -> "efi"; ventoy -> "ventoy"; wtg -> "wtg"; else -> "iso" }
@@ -163,7 +165,7 @@ fun FlashScreen() {
                     Badge(Ic.Folder, Hue.Green); Spacer(Modifier.width(14.dp)); Text("Drive properties", style = MaterialTheme.typography.titleMedium)
                 }
                 Text("Partition scheme", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PopChip(gpt, { gpt = true }, { Text("GPT") })
                     PopChip(!gpt, { gpt = false }, { Text("MBR") })
                 }
@@ -171,14 +173,14 @@ fun FlashScreen() {
                 Text("UEFI (non-CSM)", style = MaterialTheme.typography.bodyLarge)
                 Text("Legacy BIOS boot needs boot code that isn't included. Hybrid Linux ISOs that must boot on BIOS PCs can be used with Ventoy instead.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 Text("File system", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PopChip(fs == "fat32", { fs = "fat32" }, { Text("FAT32") })
                     PopChip(fs == "exfat", { fs = "exfat" }, { Text("exFAT") })
                     PopChip(fs == "ntfs", { fs = "ntfs" }, { Text("NTFS") })
                 }
                 Text(when (fs) { "exfat" -> "exFAT has no 4 GB file limit, so install.wim stays in one piece. UEFI can't read exFAT natively, so the drive gets a second 34 MB FAT32 loader partition with an exFAT driver (UEFI:NTFS style). Secure Boot must be off."; "ntfs" -> "NTFS written by the app itself (cluster size up to 4 KB), no 4 GB limit. UEFI needs a driver, so the drive gets a second 34 MB FAT32 loader partition (UEFI:NTFS). Secure Boot must be off. Experimental: run chkdsk on the result."; else -> "FAT32 is what UEFI firmware reads natively. Files over 4 GB (install.wim) are split automatically." }, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 Text("Cluster size", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(0 to "Default", 4096 to "4 KB", 8192 to "8 KB", 16384 to "16 KB", 32768 to "32 KB").forEach { (v, label) ->
                         PopChip(cluster == v, { cluster = v }, { Text(label) })
                     }
@@ -191,7 +193,7 @@ fun FlashScreen() {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Badge(Ic.Usb, Hue.Blue); Spacer(Modifier.width(14.dp)); Text("Write to", style = MaterialTheme.typography.titleMedium)
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PopChip(toUsb, { toUsb = true }, { Text("USB drive (OTG)") })
                     PopChip(!toUsb, { toUsb = false }, { Text("Virtual image file") })
                 }

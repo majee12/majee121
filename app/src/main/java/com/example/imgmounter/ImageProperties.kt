@@ -132,7 +132,7 @@ fun ImageProperties(start: String, onClose: () -> Unit, doJob: (suspend () -> St
                                             Text("${if (p.fs == "unknown") "No file system" else p.fs.removeSuffix("3").uppercase()} · ${human(p.size)}", color = cs.onSurfaceVariant)
                                         }
                                     }
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         FilledTonalButton({
                                             val part = d.parts.getOrNull(i)
                                             val f = file
@@ -172,7 +172,7 @@ fun ImageProperties(start: String, onClose: () -> Unit, doJob: (suspend () -> St
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Everything on ${if (whole) "this image" else "this partition"} will be erased. This can't be undone.", color = cs.error)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("exfat", "fat32", "ntfs", "ext4", "f2fs", "apfs").forEach { PopChip(fs == it, { fs = it }, { Text(it) }) }
                     }
                     OutlinedTextField(label, { label = it }, singleLine = true, label = { Text("Label") })
