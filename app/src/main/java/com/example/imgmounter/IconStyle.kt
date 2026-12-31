@@ -1,5 +1,10 @@
 package com.example.imgmounter
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CutCornerShape
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -15,7 +20,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-val ICON_STYLES = listOf("circle" to "Circle", "squircle" to "Squircle", "soft" to "Soft", "tonal" to "Themed", "plain" to "Plain")
+val ICON_STYLES = listOf(
+    "circle" to "Circle", "squircle" to "Squircle", "soft" to "Soft", "tonal" to "Themed", "plain" to "Plain",
+    "outline" to "Outline", "gradient" to "Gradient", "neon" to "Neon", "square" to "Square", "diamond" to "Cut",
+    "leaf" to "Leaf", "mono" to "Mono", "ink" to "Ink"
+)
 
 /** Every boxed icon in the app is drawn here, in the style chosen in Settings. [accent] is the icon's own colour. */
 @Composable
@@ -25,16 +34,36 @@ fun IconTile(icon: ImageVector, accent: Color, size: Dp = 44.dp, style: String =
     val back = when (style) {
         "soft" -> accent.copy(alpha = 0.18f)
         "tonal" -> cs.primaryContainer
-        "plain" -> Color.Transparent
+        "plain", "outline", "gradient" -> Color.Transparent
+        "neon" -> Color.Black
+        "mono" -> cs.surfaceContainerHighest
+        "ink" -> cs.onSurface
         else -> accent
     }
     val glyph = when (style) {
-        "soft", "plain" -> accent
+        "soft", "plain", "outline", "neon" -> accent
         "tonal" -> cs.onPrimaryContainer
+        "mono" -> cs.onSurface
+        "ink" -> cs.surface
         // The theme's primary is light in dark mode, where white would not show.
         else -> if (accent == cs.primary) cs.onPrimary else Color.White
     }
-    Surface(color = back, shape = if (style == "circle" || style == "tonal") CircleShape else square, modifier = Modifier.size(size)) {
-        Box(contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(size * if (style == "plain") 0.68f else 0.54f), tint = glyph) }
+    val shape = when (style) {
+        "circle", "tonal", "neon" -> CircleShape
+        "square" -> RoundedCornerShape(size * 0.08f)
+        "diamond" -> CutCornerShape(size * 0.28f)
+        "leaf" -> RoundedCornerShape(topStart = size * 0.5f, bottomEnd = size * 0.5f, topEnd = size * 0.12f, bottomStart = size * 0.12f)
+        else -> square
+    }
+    val edge = when (style) {
+        "outline" -> BorderStroke(2.dp, accent)
+        "neon" -> BorderStroke(1.5.dp, accent)
+        else -> null
+    }
+    Surface(color = back, shape = shape, border = edge, modifier = Modifier.size(size)) {
+        Box(
+            if (style == "gradient") Modifier.background(Brush.linearGradient(listOf(accent, lerp(accent, Color.Black, 0.45f)))) else Modifier,
+            contentAlignment = Alignment.Center
+        ) { Icon(icon, null, Modifier.size(size * if (style == "plain") 0.68f else 0.54f), tint = glyph) }
     }
 }

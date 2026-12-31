@@ -289,6 +289,25 @@ object Parts {
         return t.with(t.entries.filter { it !== e && !(it.logical && isExtended(e.type)) })
     }
 
+    /** The most sectors [e] can have without moving: up to the next partition or the end of the usable space. */
+    fun room(t: PTable, e: PEntry): Long {
+        val end = when (t.scheme) {
+            Scheme.GPT -> minOf(if (t.lastUsable > 0) t.lastUsable + 1 else t.sectors - 33, t.sectors - 33)
+            else -> minOf(t.sectors, 0xFFFFFFFFL)
+        }
+        return (t.entries.filter { !it.logical && it.start > e.start }.minOfOrNull { it.start }?.let { minOf(it, end) } ?: end) - e.start
+    }
+
+    /** Changes where [e] ends. Only the table changes; the file system is resized separately. */
+    fun resize(t: PTable, e: PEntry, count: Long): PTable {
+        editable(t, e)
+        if (isExtended(e.type)) throw IOException("An extended partition can't be resized here")
+        if (count < 2048 || count > room(t, e)) throw IOException("That size doesn't fit")
+        return t.with(t.entries.map {
+            if (it === e) PEntry(it.start, count, it.type, it.name, it.slot, it.attrs, it.guid, it.active, it.logical, it.locked, it.raw) else it
+        })
+    }
+
     fun change(t: PTable, e: PEntry, type: String = e.type, name: String = e.name, active: Boolean = e.active): PTable {
         editable(t, e)
         if (t.scheme == Scheme.MBR && isExtended(type) != isExtended(e.type)) throw IOException("A partition can't be turned into or out of an extended one")
@@ -488,6 +507,12 @@ object Parts {
     /** Reads a file system header from [b] (at least 2 KiB from the start of a volume). */
     fun probe(b: ByteArray): Fs? {
         if (b.size < 2048) return null
+        // Recognised by name only: their size isn't read, so they are never shrunk.
+        if (Bin.has(b, 0, "XFSB")) return Fs("xfs", 0, "")
+        if (Bin.has(b, 0, "LUKS")) return Fs("luks (encrypted)", 0, "")
+        if (Bin.has(b, 3, "-FVE-FS-")) return Fs("bitlocker (encrypted)", 0, "")
+        if (Bin.has(b, 3, "ReFS")) return Fs("refs", 0, "")
+        if (Bin.has(b, 4086, "SWAPSPACE2")) return Fs("linux swap", 0, "")
         val boot = Bin.le(b, 510, 2) == 0xAA55L
         if (boot && Bin.has(b, 3, "NTFS    ")) {
             val bps = Bin.le(b, 11, 2); val total = Bin.le(b, 40, 8)

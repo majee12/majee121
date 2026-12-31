@@ -25,16 +25,23 @@ private val FORMATS = listOf(
 )
 
 /** One block of the disk as drawn in the volume bar: a partition, or unused space when [entry] is null and [free] is set. */
-private class DiskRegion(val start: Long, val count: Long, val entry: PEntry?, val fs: String, val label: String, val free: Boolean = false)
+private class DiskRegion(
+    val start: Long, val count: Long, val entry: PEntry?, val fs: String, val label: String, val free: Boolean = false,
+    val fsSectors: Long = 0, val blank: Boolean = false
+)
 
 private class DiskView(val table: PTable, val regions: List<DiskRegion>)
 
 private fun readView(d: PDisk): DiskView {
     val t = Parts.load(d)
     fun region(e: PEntry): DiskRegion {
-        val f = Parts.probe(d.read(e.start * 512, 4096))
+        val head = d.read(e.start * 512, 65536)
+        val f = Parts.probe(head)
         val name = e.name.ifBlank { f?.label.orEmpty() }.ifBlank { Parts.typeName(t.scheme, e.type) }
-        return DiskRegion(e.start, e.count, e, f?.fs ?: "unknown", name)
+        return DiskRegion(
+            e.start, e.count, e, f?.fs ?: "unknown", name,
+            fsSectors = f?.sectors ?: 0, blank = f == null && head.all { it.toInt() == 0 }
+        )
     }
     // An extended partition only holds the logical ones, which are listed themselves.
     val parts = t.entries.filter { !(t.scheme == Scheme.MBR && Parts.isExtended(it.type)) }.map(::region)
@@ -99,6 +106,8 @@ private suspend fun formatRange(path: String, start: Long, count: Long, fs: Stri
         val (ok, msg) = formatImage(dev, len, fs, label)
         if (!ok) throw IOException(msg)
         Root.run("sync")
+        if (Parts.probe(readBytes(dev, 0, 8192)) == null)
+            throw IOException("The formatter finished, but no file system was written. ${if (fs == "apfs") "mkapfs is experimental: try HFS+, or erase it as APFS on a Mac." else msg}")
     } finally { Root.run(ns("losetup -d ${q(dev)}")) }
     return "Formatted as ${FORMATS.firstOrNull { it.first == fs }?.second ?: fs}"
 }
@@ -169,6 +178,7 @@ fun PartitionCard() {
                             if (writes && usb != null) Root.run("sync; blockdev --rereadpt ${q(p)} 2>/dev/null")
                         }
                         result = message
+                        if (message.startsWith("Failed")) Outcome.message = message
                     }
                 }
             } finally { running = false }
@@ -260,10 +270,14 @@ fun PartitionCard() {
                 Text(when { r.free -> "Unused space"; e == null -> "Whole disk"; else -> r.label }, style = MaterialTheme.typography.titleLarge)
                 Column {
                     DetailRow("Size", human(r.count * 512))
-                    if (!r.free) DetailRow("File system", if (r.fs == "unknown") "Not recognised" else r.fs.uppercase())
+                    if (!r.free) DetailRow("File system", if (r.blank) "Not formatted" else if (r.fs == "unknown") "Not recognised" else r.fs.uppercase())
                     if (e != null) DetailRow("Type", Parts.typeName(t.scheme, e.type) + (if (e.logical) " (logical)" else "") + (if (e.active) " · active" else ""))
                     DetailRow("Starts at", "sector ${r.start}")
                 }
+                if (e != null && r.blank) Text(
+                    "The type says ${Parts.typeName(t.scheme, e.type)}, but there is nothing inside yet. Tap Format to put a file system on it.",
+                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
+                )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (r.free) FilledTonalButton({
                         mb = (r.count / 2048).toString(); fs = "exfat"; label = ""; ask = "new"
@@ -273,6 +287,9 @@ fun PartitionCard() {
                             Text("Format…", color = cs.error)
                         }
                         if (e != null) {
+                            val fixed = e.locked || e.logical || Parts.isExtended(e.type)
+                            OutlinedButton({ ask = "resize" }, enabled = editable && !fixed) { Text("Resize…") }
+                            OutlinedButton({ ask = "split" }, enabled = editable && !fixed && r.count >= 4096) { Text("Split…") }
                             OutlinedButton({ type = e.type; label = e.name; flag = e.active; ask = "change" }, enabled = editable && !e.locked) { Text("Name / type…") }
                             OutlinedButton({ ask = "delete" }, enabled = editable && !e.locked) { Text("Delete", color = cs.error) }
                         }
@@ -378,6 +395,51 @@ fun PartitionCard() {
     val r = now.regions.getOrNull(sel.coerceIn(0, now.regions.lastIndex.coerceAtLeast(0)))
     val where = if (toUsb) drive?.title ?: return else disp(image)
     if (ask.isEmpty()) return
+
+    val target = r?.entry
+    if ((ask == "resize" || ask == "split") && r != null && target != null) {
+        val split = ask == "split"
+        val lib = ctx.applicationInfo.nativeLibraryDir
+        val resizable = r.fs.startsWith("ext") || r.fs == "ntfs" && File(lib, "libntfsresize.so").exists()
+        // Smallest size that loses nothing: the tools decide for ext and NTFS, others can't go below their own size.
+        val min = when {
+            r.blank || resizable -> 2048L
+            r.fsSectors > 0 -> (r.fsSectors + 2047) / 2048 * 2048
+            else -> r.count
+        }
+        ResizeDialog(split, r.label, r.fs, r.count, min, Parts.room(now.table, target), resizable, FORMATS, { ask = "" }) { c ->
+            ask = ""
+            task(if (split) "Splitting the partition…" else "Resizing the partition…", true) { d, p ->
+                val old = Parts.load(d)
+                val entry = old.entries.first { it.start == r.start && !it.logical }
+                var table = Parts.resize(old, entry, c.first)
+                val secondStart = r.start + c.first
+                val secondSize = r.count - c.first
+                // Worked out before anything is touched, so a full table stops it here.
+                if (split) table = Parts.add(
+                    table, secondStart, secondSize,
+                    Parts.typeFor(old.scheme, c.secondFs.ifEmpty { "exfat" }), c.secondName
+                )
+                val backup = saveTable(d, if (split) "before-split" else "before-resize")
+                val smaller = c.first < r.count
+                // The file system shrinks before the partition does, and grows after it.
+                if (smaller && resizable && !c.erase) FsTools.resize(p, r.start, r.count, r.fs, lib, c.first)
+                Parts.write(d, table)
+                var note = ""
+                if (!smaller && resizable) FsTools.resize(p, r.start, c.first, r.fs, lib, null)
+                else if (!smaller && !r.blank) note = " The file system inside kept its old size."
+                if (split) {
+                    if (c.erase) {
+                        val kind = if (r.fs in FORMATS.map { it.first }) r.fs else "exfat"
+                        formatRange(p, r.start, c.first, kind, r.label)
+                    }
+                    if (c.secondFs.isNotEmpty()) formatRange(p, secondStart, secondSize, c.secondFs, c.secondName)
+                }
+                (if (split) "Partition split." else "Partition resized.") + note + "\nPrevious table saved to $backup"
+            }
+        }
+        return
+    }
 
     val heading = when (ask) {
         "new" -> "New partition"

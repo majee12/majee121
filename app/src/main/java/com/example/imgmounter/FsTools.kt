@@ -61,6 +61,25 @@ object FsTools {
         return "Repair ran. Check afterwards:\n" + check(path, start, count, fs, lib)
     }
 
+    /**
+     * Resizes the ext or NTFS file system that starts at [start], through a window of [window] sectors.
+     * [to] is the new size in sectors, or null to fill the window. The tools refuse to cut off data.
+     */
+    suspend fun resize(path: String, start: Long, window: Long, fs: String, lib: String, to: Long?) {
+        onPartition(path, start, window, false) { dev ->
+            val command = if (fs == "ntfs") {
+                val tool = q("$lib/libntfsresize.so")
+                "echo y | $tool -f" + (to?.let { " -s ${it * 512}" } ?: "") + " ${q(dev)} 2>&1"
+            } else {
+                val (code, out) = exec("e2fsck", "-f -p", dev)
+                if (code !in setOf(0, 1, 2)) throw IOException("The file system has errors, so it was not resized\n$out")
+                "resize2fs ${q(dev)}" + (to?.let { " ${it}s" } ?: "") + " 2>&1"
+            }
+            val (code, out) = Root.run(command)
+            if (code != 0) throw IOException("The file system was not resized: " + out.trim().lines().takeLast(3).joinToString(" "))
+        }
+    }
+
     suspend fun grow(path: String, start: Long, count: Long, fs: String, lib: String): String {
         onPartition(path, start, count, false) { dev ->
             val (code, out) = exec("e2fsck", "-f -p", dev)
