@@ -71,6 +71,7 @@ fun VentoyCard() {
 
     suspend fun openUsb(): UsbDisk {
         val d = drive()
+        if (usbMounted()) throw IOException("A USB partition is mounted. Unmount it in the Mounted tab first")
         if (!requestUsbPermission(ctx, d.device)) throw IOException("USB permission was denied")
         return UsbDisk.open(ctx, d)
     }

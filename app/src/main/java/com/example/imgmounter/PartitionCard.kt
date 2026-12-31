@@ -132,6 +132,7 @@ fun PartitionCard() {
     var type by remember { mutableStateOf("") }
     var flag by remember { mutableStateOf(false) }
     var file by remember { mutableStateOf("") }
+    var imagePick by remember { mutableIntStateOf(-1) }   // -1 is the whole drive
     var scheme by remember { mutableStateOf(Scheme.GPT) }
     var kinds by remember { mutableStateOf(Recover.KINDS.toSet()) }
 
@@ -173,6 +174,34 @@ fun PartitionCard() {
             } finally { running = false }
         }
         job.invokeOnCompletion { Locks.free(key) }
+    }
+
+    /** Mounts one volume of the image or USB drive, so its files show under Browse. */
+    fun mount(r: DiskRegion, number: Int) {
+        val usb = if (toUsb) drive ?: return else null
+        val p = path() ?: return
+        Locks.blocked(if (usb != null) Locks.DRIVE else Locks.file(p))?.let { result = it; return }
+        running = true; title = "Mounting…"; phase = "Mounting…"; frac = -1f; result = ""
+        Background.scope.launch {
+            try {
+                Background.working(ctx) {
+                    val already = listMounts().any {
+                        it.file == p && Root.run("cat /sys/block/${it.dev.substringAfterLast('/')}/loop/offset").second.trim() == (r.start * 512).toString()
+                    }
+                    val busy = if (usb != null) releaseTarget(p, usb, forMount = true) else null
+                    result = when {
+                        already -> "This partition is already mounted"
+                        busy != null -> "Failed: $busy"
+                        else -> {
+                            val (ok, message) = mountImage(p, r.start * 512, "_p$number", !Prefs.writable, "auto", true, r.count * 512)
+                            if (!ok) "Failed: $message"
+                            else message + (if (Prefs.writable) "" else "\nRead-only. To copy files onto it, unmount, turn on Mount read-write in Settings and mount again.") +
+                                (if (usb != null) "\nUnmount it in the Mounted tab before unplugging the drive." else "")
+                        }
+                    }
+                }
+            } finally { running = false }
+        }
     }
 
     /** Saves the old table, applies [change], writes it. */
@@ -247,6 +276,8 @@ fun PartitionCard() {
                             OutlinedButton({ type = e.type; label = e.name; flag = e.active; ask = "change" }, enabled = editable && !e.locked) { Text("Name / type…") }
                             OutlinedButton({ ask = "delete" }, enabled = editable && !e.locked) { Text("Delete", color = cs.error) }
                         }
+                        if (r.fs in setOf("apfs", "hfsplus", "hfs", "ntfs", "exfat", "fat32", "fat16", "ext2", "ext3", "ext4"))
+                            FilledTonalButton({ mount(r, i + 1) }, enabled = !running) { Text("Mount") }
                         if (r.fs == "apfs") OutlinedButton({
                             task("Reading APFS…", false) { d, _ -> Apfs.report(d, r.start, r.count) }
                         }, enabled = !running) { Text("Inspect APFS") }
@@ -264,7 +295,7 @@ fun PartitionCard() {
                             else { armed = ""; task("Growing…", true) { _, p -> FsTools.grow(p, r.start, r.count, r.fs, lib) } }
                         }, enabled = !running) { Text(if (armed == "grow") "Backed up? Tap to grow" else "Grow to fill") }
                         OutlinedButton({ ask = "bootfix" }, enabled = !running) { Text("Repair boot sector") }
-                        OutlinedButton({ ask = "imageout" }, enabled = !running) { Text("Back up to .img") }
+                        OutlinedButton({ ask = "imageout" }, enabled = !running) { Text("Image this partition") }
                         OutlinedButton({ file = ""; ask = "imagein" }, enabled = !running && (e?.locked != true || e.logical)) { Text("Restore from .img…", color = cs.error) }
                         if (r.fs in setOf("fat32", "fat16", "exfat", "ntfs")) OutlinedButton({
                             task("Looking for deleted files…", false) { d, _ ->
@@ -290,7 +321,7 @@ fun PartitionCard() {
                     }, enabled = !running) { Text(name) }
                 }
                 OutlinedButton({ ask = "carve" }, enabled = !running && r != null) { Text("Recover by file type…") }
-                OutlinedButton({ ask = "imageall" }, enabled = !running) { Text("Image whole disk") }
+                OutlinedButton({ imagePick = -1; ask = "imageall" }, enabled = !running) { Text("Create image…") }
             }
             if (lost.isNotEmpty()) lost.forEach { l ->
                 val listed = t.entries.any { it.start == l.start }
@@ -354,7 +385,7 @@ fun PartitionCard() {
         "change" -> "Name and type"
         "delete" -> "Delete partition?"
         "bootfix" -> "Repair boot sector?"
-        "imageout", "imageall" -> "Back up to an image?"
+        "imageout", "imageall" -> "Create an image"
         "imagein" -> "Restore from an image?"
         "carve" -> "Recover by file type"
         "restore" -> "Restore a table backup?"
@@ -387,7 +418,20 @@ fun PartitionCard() {
                     }
                     "delete" -> Text("Only the table entry is removed. The data stays until something writes over it, so Find lost partitions can bring it back.")
                     "bootfix" -> Text("Copies the backup boot sector (FAT32, exFAT, NTFS) or alternate header (HFS+) over the main one. On ext2/3/4 it runs e2fsck with a backup superblock.")
-                    "imageout", "imageall" -> Text("A full copy is saved in IMGMounter/Images on the phone. Unreadable sectors are filled with zeros. This needs as much free space as the source.")
+                    "imageout", "imageall" -> {
+                        if (ask == "imageall") {
+                            val choices = listOf(-1 to "Whole drive · ${human(now.table.sectors * 512)}") +
+                                now.regions.mapIndexedNotNull { n, g ->
+                                    if (g.free || g.entry == null) null else n to "${g.label} · ${human(g.count * 512)}"
+                                }
+                            choices.forEach { (n, text) ->
+                                Row(Modifier.fillMaxWidth().clickable { imagePick = n }, verticalAlignment = Alignment.CenterVertically) {
+                                    RadioButton(imagePick == n, { imagePick = n }); Text(text)
+                                }
+                            }
+                        }
+                        Text("The copy is saved in IMGMounter/Images on the phone and needs as much free space as the source. Unreadable sectors are filled with zeros. Unmount the volume first for a consistent copy.")
+                    }
                     "imagein" -> {
                         Text("The image overwrites this volume.", color = cs.error)
                         PathField(file, "Image file", true) { file = it }
@@ -457,14 +501,15 @@ fun PartitionCard() {
                         if (r.fs.startsWith("ext") || r.fs == "unknown" && e?.type in setOf(Parts.LINUX, "0x83", "Linux")) repairExt(p, r.start, r.count)
                         else Parts.repairBoot(d, r.start, r.count)
                     }
-                    "imageout", "imageall" -> if (r != null) {
-                        val start = if (action == "imageall") 0L else r.start
-                        val whole = action == "imageall"
+                    "imageout", "imageall" -> {
+                        val part = if (action == "imageout") r else now.regions.getOrNull(imagePick)
+                        val start = part?.start ?: 0L
+                        val whole = part == null
                         task("Copying to an image…", false) { d, p ->
-                            val count = if (whole) d.size / 512 else r.count
+                            val count = part?.count ?: (d.size / 512)
                             val dir = outDir("Images")
                             if (dir.usableSpace < count * 512 + (64L shl 20)) throw IOException("Not enough space on the phone: ${human(count * 512)} needed")
-                            val out = File(dir, (if (whole) "disk" else r.fs) + "-${stamp()}.img")
+                            val out = File(dir, (if (whole) "disk" else "part-" + (part?.fs ?: "raw")) + "-${stamp()}.img")
                             val target = realPath(out.path)
                             try {
                                 val bad = copySectors(p, start, target, 0, count, true, cancel) { frac = it }

@@ -19,14 +19,18 @@ private fun checker(fs: String): Triple<String, String, String>? = when (fs) {
     else -> null
 }
 
+/** A volume of a USB drive is mounted in the app, so the drive must not be taken over. */
+internal suspend fun usbMounted() = listMounts().any { it.file.startsWith("/dev/block/sd") }
+
 /** Makes sure nothing is using the target. Returns why it can't be checked, or null. */
-internal suspend fun releaseTarget(path: String, usb: UsbBlock?): String? {
+internal suspend fun releaseTarget(path: String, usb: UsbBlock?, forMount: Boolean = false): String? {
     val script = if (usb == null) """
         [ -z "@(losetup -j {{P}} 2>/dev/null)" ] || echo "The image is mounted. Unmount it first"
         grep -qxF {{P}} /config/usb_gadget/*/functions/mass_storage*/lun*/file 2>/dev/null && echo "The image is shared over USB. Stop sharing it first"
     """ else """
         case "@(readlink -f /sys/block/{{N}})" in */usb*) ;; *) echo "The USB drive is gone. Tap Refresh"; exit ;; esac
         [ "@(cat /sys/block/{{N}}/size)" = {{S}} ] || { echo "A different drive is connected now. Tap Refresh"; exit; }
+        {{OURS}}
         for d in /sys/block/{{N}} /sys/block/{{N}}/{{N}}*; do
           [ -f @d/dev ] || continue
           v=@(tr : , < @d/dev)
@@ -36,6 +40,7 @@ internal suspend fun releaseTarget(path: String, usb: UsbBlock?): String? {
         done
     """
     val (_, out) = Root.run(ns(script.trimIndent().replace("@", "$").replace("{{P}}", q(path))
+        .replace("{{OURS}}", if (forMount) ":" else "[ -z \"$(losetup -j ${q(path)} 2>/dev/null)\" ] && ! pgrep -f ${q("libimgview[.]so .* $path ")} >/dev/null 2>&1 || { echo 'A partition of this drive is mounted in the app. Unmount it first'; exit; }")
         .replace("{{N}}", usb?.name ?: "").replace("{{S}}", usb?.sectors?.toString() ?: "")))
     return out.lines().firstOrNull { it.isNotBlank() }
 }

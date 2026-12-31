@@ -76,6 +76,7 @@ fun FlashScreen() {
             status = try {
                 val extraBytes = (extra.toLongOrNull() ?: 0L) shl 20
                 val usbDrive = if (toUsb) (drives.getOrNull(sel) ?: throw IOException("No USB drive selected")) else null
+                if (usbDrive != null && usbMounted()) throw IOException("A USB partition is mounted. Unmount it in the Mounted tab first")
                 if (usbDrive != null && !requestUsbPermission(ctx, usbDrive.device)) throw IOException("USB permission was denied")
                 val outPath = folder.trimEnd('/') + "/" + name.trim()
                 withContext(Dispatchers.IO) {
@@ -113,14 +114,14 @@ fun FlashScreen() {
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FlashMenu(
             listOf(
-                FlashTool("Bootable ISO", Ic.Disc, !disks && !mac && !repair && !efi && !dmg && !ventoy && !wtg) { disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = false; wtg = false },
+                FlashTool("Bootable ISO (UEFI)", Ic.Disc, !disks && !mac && !repair && !efi && !dmg && !ventoy && !wtg) { disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = false; wtg = false },
                 FlashTool("Windows To Go", Ic.Apps, !disks && !mac && !repair && !efi && !dmg && !ventoy && wtg) { disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = false; wtg = true },
                 FlashTool("Ventoy", Ic.Usb, !disks && !mac && !repair && !efi && !dmg && ventoy) { disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = true },
                 FlashTool("EFI / OpenCore", Ic.Flash, !disks && !mac && !repair && efi) { disks = false; mac = false; repair = false; dmg = false; efi = true },
                 FlashTool("DMG → IMG", Ic.Copy, !disks && !mac && !repair && dmg) { disks = false; mac = false; repair = false; dmg = true; efi = false; ventoy = false },
                 FlashTool("Check & repair", Ic.Check, !disks && !mac && repair) { disks = false; mac = false; repair = true },
                 FlashTool("macOS installer", Ic.Laptop, !disks && mac) { disks = false; mac = true },
-                FlashTool("Partitions", Ic.Archive, disks) { disks = true }
+                FlashTool("Partitions & recovery", Ic.Archive, disks) { disks = true }
             )
         )
         // Bootable ISO uses the controls below; every other mode has its own card.

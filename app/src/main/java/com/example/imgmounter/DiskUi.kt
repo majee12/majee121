@@ -18,10 +18,7 @@ import androidx.compose.ui.unit.times
 /** The dark rounded square beside a screen title. */
 @Composable
 fun TitleTile(icon: ImageVector) {
-    val cs = MaterialTheme.colorScheme
-    Surface(color = cs.onPrimaryContainer, contentColor = cs.primaryContainer, shape = RoundedCornerShape(14.dp), modifier = Modifier.size(44.dp)) {
-        Box(contentAlignment = Alignment.Center) { Icon(icon, null) }
-    }
+    IconTile(icon, MaterialTheme.colorScheme.primary)
 }
 
 /** Left-hand navigation for wide screens: each entry has an icon tile, a name and a short line under it. */

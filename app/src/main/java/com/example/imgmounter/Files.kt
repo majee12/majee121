@@ -1,7 +1,12 @@
 package com.example.imgmounter
 
+/** Mounted volumes are written through their real mount point, so Android's media layer is not in between. */
+private fun direct(p: String) = if (Regex("^(/sdcard|/storage/emulated/0|/storage/self/primary)/Mounted/").containsMatchIn(p)) realPath(p) else p
+
 /** File operations run as root in the global mount namespace, so mounted images are reachable too. */
 suspend fun pasteItems(srcs: List<String>, dest: String, move: Boolean): String {
+    var ok = false
+    var last = ""
     val script = """
         need=@(du -sck {{LIST}} 2>/dev/null | tail -n 1 | cut -f1); echo "TOTAL @need"; base=0
         room() { set -- @(df -Pk {{DEST}} 2>/dev/null | tail -n 1); echo "@4"; }
@@ -27,12 +32,14 @@ suspend fun pasteItems(srcs: List<String>, dest: String, move: Boolean): String 
         done
         [ -z "@E" ] && echo ok || echo fail
     """.trimIndent().replace("@", "$")
-        .replace("{{LIST}}", srcs.joinToString(" ") { q(it) }).replace("{{DEST}}", q(dest)).replace("{{OP}}", if (move) "move" else "copy")
+        .replace("{{LIST}}", srcs.joinToString(" ") { q(direct(it)) }).replace("{{DEST}}", q(direct(dest))).replace("{{OP}}", if (move) "move" else "copy")
     var total = 0L
     var why = ""
     var reason = ""
     val (_, o) = Root.stream(ns(script)) { line ->
         when {
+            line == "ok" -> { ok = true; true }
+            line == "fail" -> true
             line.startsWith("TOTAL ") -> { total = line.substringAfter(' ').trim().toLongOrNull() ?: 0; true }
             line.startsWith("AT ") -> {
                 val kb = line.substringAfter(' ').trim().toLongOrNull() ?: 0
@@ -54,6 +61,7 @@ suspend fun pasteItems(srcs: List<String>, dest: String, move: Boolean): String 
                 true
             }
             else -> {
+                last = line
                 // "cp -v" prints the source and destination; show where the file is going, with its folders.
                 Live.add(line.substringAfterLast(" -> ").removePrefix("cp ").removePrefix("mv ").trim('\'', '"'))
                 true
@@ -63,17 +71,17 @@ suspend fun pasteItems(srcs: List<String>, dest: String, move: Boolean): String 
     val n = srcs.size
     val failed = "Some items could not be ${if (move) "moved" else "copied"}"
     return when {
-        o.endsWith("ok") -> "${if (move) "Moved" else "Copied"} $n item${if (n > 1) "s" else ""}"
+        ok -> "${if (move) "Moved" else "Copied"} $n item${if (n > 1) "s" else ""}"
         "Read-only file system" in why -> "This image is mounted read-only. Unmount it, then mount it again with writing turned on."
         why.isNotEmpty() -> "$failed: ${why.takeLast(200)}"
         reason.isNotEmpty() -> reason
-        else -> failed
+        else -> (o.lines().lastOrNull { it.isNotBlank() } ?: last).let { if (it.isBlank()) failed else "$failed: ${it.takeLast(200)}" }
     }
 }
 
 suspend fun deleteItems(srcs: List<String>): String {
     if (srcs.any { it.trimEnd('/').count { c -> c == '/' } < 2 }) return "Refusing to delete a top-level folder"
-    val (_, o) = Root.run(ns("rm -rf " + srcs.joinToString(" ") { q(it) } + " && echo ok"))
+    val (_, o) = Root.run(ns("rm -rf " + srcs.joinToString(" ") { q(direct(it)) } + " && echo ok"))
     return if (o.endsWith("ok")) "Deleted ${srcs.size} item${if (srcs.size > 1) "s" else ""}" else "Delete failed"
 }
 

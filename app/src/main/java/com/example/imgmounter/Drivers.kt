@@ -36,6 +36,8 @@ object Drivers {
         FsDriver("hfsplus", "libhfsfuse.so", "hfsfuse (read-only)", shared = "-o allow_other", args = { _ -> "--force -o ro" }),
         // Read-write HFS+. Only asked for when a volume is mounted with Read-only off; hfsfuse stays as the fallback.
         FsDriver("hfsplus-rw", "liblklfuse.so", "lklfuse", shared = "-o allow_other", args = { _ -> "-o type=hfsplus" }),
+        // Read-write APFS (linux-apfs-rw inside the same program). apfs-fuse below stays as the read-only fallback.
+        FsDriver("apfs-rw", "liblklfuse.so", "lklfuse APFS", shared = "-o allow_other", args = { _ -> "-o type=apfs,opts=readwrite" }),
         FsDriver("udf", "libudffuse.so", "udffuse") { _ -> "-o ro" },
         FsDriver("apfs", "libapfsfuse.so", "apfs-fuse") { _ -> "-o ro" }   // apfs-fuse is read-only by design
     )

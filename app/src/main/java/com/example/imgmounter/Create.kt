@@ -39,7 +39,7 @@ suspend fun formatImage(file: String, bytes: Long, fs: String, label: String): P
             "fat32" -> tool("newfs_msdos", "-F 32 -L ${q(l.uppercase().take(11))} $f")
             "exfat" -> tool("mkfs.exfat", "-n ${q(l)} $f")
             "f2fs" -> tool("make_f2fs", "-l ${q(l)} $f")
-            "ntfs" -> tool("mkntfs", "-F -f -L ${q(l)} $f")
+            "ntfs" -> tool("${Drivers.nativeDir}/libmkntfs.so", "-Q -F -L ${q(l)} $f", "mkntfs")
             // Android has no APFS formatter, so this one is bundled with the app.
             // The size is given in 4 KiB blocks, so mkapfs doesn't have to measure the file itself.
             "apfs" -> tool("${Drivers.nativeDir}/libmkapfs.so", "-L ${q(l)} ${q(realPath(file))} ${bytes / 4096}", "mkapfs")
@@ -125,7 +125,7 @@ suspend fun formatPartition(file: String, parts: List<Part>, index: Int, fs: Str
         "fat32" -> "newfs_msdos" to "-F 32 -L ${q(label.uppercase().replace(Regex("[^A-Z0-9_-]"), "").take(11).ifEmpty { "UNTITLED" })}"
         "exfat" -> "mkfs.exfat" to "-n $l"
         "f2fs" -> "make_f2fs" to "-l $l"
-        "ntfs" -> "mkntfs" to "-F -f -L $l"
+        "ntfs" -> "${Drivers.nativeDir}/libmkntfs.so" to "-Q -F -L $l"
         "apfs" -> "${Drivers.nativeDir}/libmkapfs.so" to "-L $l"
         else -> return false to "Unknown filesystem"
     }

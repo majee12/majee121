@@ -19,6 +19,8 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun DiskImageIcon() {
     val cs = MaterialTheme.colorScheme
+    // The drawn drive belongs to the default look; the other styles treat images like every other icon.
+    if (Prefs.iconStyle != "circle") { IconTile(Ic.Disc, cs.primary); return }
     val face = cs.primaryContainer
     val shade = lerp(face, cs.primary, 0.45f)
     Box(Modifier.size(44.dp)) {

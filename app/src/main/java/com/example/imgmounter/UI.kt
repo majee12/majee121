@@ -115,9 +115,7 @@ fun human(b: Long) = when {
 
 @Composable
 fun Badge(icon: ImageVector, bg: Color = Hue.Blue) {
-    Surface(color = bg, shape = CircleShape, modifier = Modifier.size(44.dp)) {
-        Box(contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(24.dp), tint = Color.White) }
-    }
+    IconTile(icon, bg)
 }
 
 @Composable

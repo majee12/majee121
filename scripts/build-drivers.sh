@@ -363,7 +363,7 @@ build_hfsedit() {
   check_flags "$WORK/hfsedit" "usage" && install_lib "$WORK/hfsedit" libhfsedit.so
 }
 
-# --- lklfuse: the Linux kernel's own HFS+ code built as a program (Linux Kernel Library), for read-write Mac volumes on
+# --- lklfuse: the Linux kernel's own HFS+ code (and linux-apfs-rw for APFS) built as a program (Linux Kernel Library), for read-write Mac volumes on
 # phones whose kernel has no HFS+. It is a static glibc Linux binary, not an NDK one: that is how LKL is normally built,
 # and a static binary only needs the phone's system calls.
 build_lklfuse() {
@@ -390,10 +390,16 @@ build_lklfuse() {
     meson compile -C build
     meson install -C build || true   # it may fail only on the system files it cannot set up without root
     [ -f "$gnu/lib/libfuse3.a" ]
-    [ -d "$d/.git" ] || git clone --depth 1 https://github.com/lkl/linux.git "$d"
+    # Both pinned to the versions the APFS read-write build was tested with.
+    pin() { rm -rf "$3" && git init -q "$3" && git -C "$3" fetch -q --depth 1 "$1" "$2" && git -C "$3" checkout -q FETCH_HEAD; }
+    pin https://github.com/lkl/linux.git 81e4bf92d7b9af95ddf37b11908824e6dc3f4913 "$d" || exit 1
+    pin https://github.com/linux-apfs/linux-apfs-rw.git 84d02be3d0d9cbbd38cbd1b71866dd275c1427a4 "$WORK/linux-apfs-rw" || exit 1
+    sh "$ROOT/scripts/lkl/addapfs.sh" "$d" "$WORK/linux-apfs-rw" || exit 1
     cd "$d"
+    # Without a real unmount on exit, files written to APFS are lost.
+    python3 "$ROOT/scripts/lkl/lklfuse-unmount.py" tools/lkl/lklfuse.c || exit 1
     echo "lkl commit: $(git rev-parse HEAD)"
-    printf 'CONFIG_HFS_FS=y\nCONFIG_HFSPLUS_FS=y\nCONFIG_NLS_UTF8=y\n' >>arch/lkl/configs/defconfig
+    printf 'CONFIG_HFS_FS=y\nCONFIG_HFSPLUS_FS=y\nCONFIG_NLS_UTF8=y\nCONFIG_APFS_FS=y\n' >>arch/lkl/configs/defconfig
     # zstd's AVX2 block includes immintrin.h even with ZSTD_NO_INTRINSICS, and a kernel build has no such header.
     # On x86_64 its "#if" is switched off, which leaves the plain C version.
     z=lib/zstd/compress/zstd_compress.c
@@ -410,6 +416,7 @@ build_lklfuse() {
     "${cross}gcc" -O2 -static -D_FILE_OFFSET_BITS=64 -Itools/lkl/include -I"$gnu/include" -I"$gnu/include/fuse3" \
       tools/lkl/lklfuse.c -Wl,--whole-archive "$lib" -Wl,--no-whole-archive "$gnu/lib/libfuse3.a" -lpthread -lrt -ldl -o "$WORK/lklfuse"
     grep -aq hfsplus "$WORK/lklfuse"
+    grep -aq apfs "$WORK/lklfuse"
   ) >"$WORK/lklfuse.log" 2>&1 || { tail -n 80 "$WORK/lklfuse.log"; return 1; }
   check_flags "$WORK/lklfuse" "lklfuse" && install_lib "$WORK/lklfuse" liblklfuse.so
 }

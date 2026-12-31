@@ -59,7 +59,7 @@ fun PopChip(isOn: Boolean, onClick: () -> Unit, label: @Composable () -> Unit, m
         contentColor = if (isOn) cs.onPrimary else cs.onSurface,
         modifier = modifier.pop().semantics { selected = isOn }
     ) {
-        Box(Modifier.heightIn(min = 40.dp).padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.heightIn(min = 34.dp).padding(horizontal = 13.dp), contentAlignment = Alignment.Center) {
             ProvideTextStyle(
                 MaterialTheme.typography.labelLarge.copy(fontWeight = if (isOn) FontWeight.Bold else FontWeight.Medium)
             ) { label() }

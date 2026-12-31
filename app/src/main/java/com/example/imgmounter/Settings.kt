@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
@@ -34,6 +35,7 @@ object Prefs {
     var bubbleLook by mutableStateOf("signal")
     var bubbleSize by mutableStateOf(1)     // small, normal, large
     var bubbleOpacity by mutableStateOf(1f)
+    var iconStyle by mutableStateOf("circle")
 
     fun load(ctx: Context) {
         val p = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
@@ -53,6 +55,7 @@ object Prefs {
         bubbleLook = p.getString("bubble_look", "signal") ?: "signal"
         bubbleSize = p.getInt("bubble_size", 1)
         bubbleOpacity = p.getFloat("bubble_opacity", 1f)
+        iconStyle = p.getString("icon_style", "circle") ?: "circle"
     }
 
     fun save() {
@@ -60,7 +63,7 @@ object Prefs {
             ?.putBoolean("hidden", showHidden)?.putBoolean("folders_first", foldersFirst)?.putString("sort_key", sortKey)?.putBoolean("sort_desc", sortDesc)
             ?.putBoolean("folder_sizes_v2", folderSizes)?.putBoolean("writable", writable)
             ?.putBoolean("keep_running", keepRunning)?.putString("panel_look", panelLook)?.putString("bubble_look", bubbleLook)
-            ?.putInt("bubble_size", bubbleSize)?.putFloat("bubble_opacity", bubbleOpacity)?.apply()
+            ?.putInt("bubble_size", bubbleSize)?.putFloat("bubble_opacity", bubbleOpacity)?.putString("icon_style", iconStyle)?.apply()
     }
 }
 
@@ -117,9 +120,7 @@ private fun SettingCard(
                 Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.size(38.dp)) {
-                    Box(contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer) }
-                }
+                IconTile(icon, MaterialTheme.colorScheme.primary, 38.dp)
                 Column(Modifier.weight(1f)) {
                     Text(title, style = MaterialTheme.typography.titleMedium)
                     Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -139,6 +140,7 @@ private fun SwitchCard(icon: ImageVector, title: String, subtitle: String, on: B
 @Composable
 private fun Value(text: String) = Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsDialog(onClose: () -> Unit) {
     val ctx = LocalContext.current
@@ -161,6 +163,19 @@ fun SettingsDialog(onClose: () -> Unit) {
                     }
                 })
                 SwitchCard(Ic.Photo, "Wallpaper colors", "Material You, on Android 12 and newer.", Prefs.dynamicColor) { Prefs.dynamicColor = it }
+                SettingCard(Ic.Apps, "Icon style", "How icons look throughout the app.") {
+                    FlowRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ICON_STYLES.forEach { (id, name) ->
+                            Column(Modifier.clickable { Prefs.iconStyle = id; Prefs.save() }.padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                IconTile(Ic.Folder, Hue.Blue, 40.dp, id)
+                                Text(name, style = MaterialTheme.typography.labelMedium,
+                                    color = if (Prefs.iconStyle == id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = if (Prefs.iconStyle == id) FontWeight.Bold else FontWeight.Normal)
+                            }
+                        }
+                    }
+                }
                 SwitchCard(Ic.Disc, "Pure black", "True black in the dark theme.", Prefs.black) { Prefs.black = it }
                 SettingCard(Ic.Apps, "Progress looks", "Progress bar and floating bar style.", last = true, onClick = { looks = !looks },
                     trailing = { Value(if (looks) "Hide" else "Show") }) {
