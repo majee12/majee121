@@ -250,6 +250,19 @@ fun PartitionCard() {
                         if (r.fs == "apfs") OutlinedButton({
                             task("Reading APFS…", false) { d, _ -> Apfs.report(d, r.start, r.count) }
                         }, enabled = !running) { Text("Inspect APFS") }
+                        val lib = ctx.applicationInfo.nativeLibraryDir
+                        var armed by remember(r.start, r.fs, toUsb) { mutableStateOf("") }
+                        if (FsTools.canCheck(r.fs)) OutlinedButton({
+                            armed = ""; task("Checking…", true) { _, p -> FsTools.check(p, r.start, r.count, r.fs, lib) }
+                        }, enabled = !running) { Text("Check") }
+                        if (FsTools.canRepair(r.fs)) OutlinedButton({
+                            if (armed != "repair") armed = "repair"
+                            else { armed = ""; task("Repairing…", true) { _, p -> FsTools.repair(p, r.start, r.count, r.fs, lib) } }
+                        }, enabled = !running) { Text(if (armed == "repair") "Backed up? Tap to repair" else "Repair", color = cs.error) }
+                        if (FsTools.canGrow(r.fs)) OutlinedButton({
+                            if (armed != "grow") armed = "grow"
+                            else { armed = ""; task("Growing…", true) { _, p -> FsTools.grow(p, r.start, r.count, r.fs, lib) } }
+                        }, enabled = !running) { Text(if (armed == "grow") "Backed up? Tap to grow" else "Grow to fill") }
                         OutlinedButton({ ask = "bootfix" }, enabled = !running) { Text("Repair boot sector") }
                         OutlinedButton({ ask = "imageout" }, enabled = !running) { Text("Back up to .img") }
                         OutlinedButton({ file = ""; ask = "imagein" }, enabled = !running && (e?.locked != true || e.logical)) { Text("Restore from .img…", color = cs.error) }

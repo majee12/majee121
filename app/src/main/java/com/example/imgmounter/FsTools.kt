@@ -1,0 +1,73 @@
+package com.example.imgmounter
+
+import java.io.IOException
+
+/** Check, repair and grow, always through a loop device limited to exactly one partition. */
+object FsTools {
+    private val CHECK = setOf("ext2", "ext3", "ext4", "fat32", "fat16", "exfat", "ntfs", "f2fs")
+
+    fun canCheck(fs: String) = fs in CHECK
+    fun canRepair(fs: String) = fs in CHECK && fs != "f2fs"
+    fun canGrow(fs: String) = fs.startsWith("ext")
+
+    private class Tool(val name: String, val check: String, val repair: String, val fixedCodes: Set<Int>)
+
+    private fun tool(fs: String, lib: String) = when (fs) {
+        "ext2", "ext3", "ext4" -> Tool("e2fsck", "-f -n", "-f -p", setOf(0, 1, 2))
+        "fat32", "fat16" -> Tool("fsck_msdos", "-n", "-y", setOf(0))
+        "exfat" -> Tool("fsck.exfat", "-n", "-y", setOf(0, 1))
+        "ntfs" -> Tool("$lib/libntfsfix.so", "-n", "", setOf(0))
+        "f2fs" -> Tool("fsck.f2fs", "--dry-run", "", setOf(0))
+        else -> throw IOException("No checker for $fs")
+    }
+
+    private suspend fun <T> onPartition(path: String, start: Long, count: Long, readOnly: Boolean, work: suspend (String) -> T): T {
+        val off = start * 512
+        val len = count * 512
+        val ro = if (readOnly) "-r " else ""
+        val (_, out) = Root.run(ns(
+            "D=\$(losetup -f); [ -n \"\$D\" ] || exit 1; " +
+                "losetup $ro-o $off -S $len \$D ${q(path)} 2>/dev/null || losetup $ro-o $off --sizelimit $len \$D ${q(path)} || exit 1; " +
+                "if [ \"\$(blockdev --getsize64 \$D)\" = $len ]; then echo \"\$D\"; else losetup -d \$D; fi"
+        ))
+        val dev = out.lines().lastOrNull()?.trim().orEmpty()
+        if (!dev.startsWith("/dev/")) throw IOException("Could not isolate the partition safely, so nothing was done")
+        try { return work(dev) } finally { Root.run(ns("sync; losetup -d ${q(dev)}")) }
+    }
+
+    private suspend fun exec(name: String, args: String, dev: String): Pair<Int, String> {
+        val (code, out) = Root.run("command -v ${q(name)} >/dev/null 2>&1 || { echo NOTOOL; exit 127; }; ${q(name)} $args ${q(dev)} 2>&1")
+        if ("NOTOOL" in out) throw IOException("This phone has no ${name.substringAfterLast('/')}")
+        return code to out.trim().lines().takeLast(8).joinToString("\n")
+    }
+
+    suspend fun check(path: String, start: Long, count: Long, fs: String, lib: String): String =
+        onPartition(path, start, count, true) { dev ->
+            val t = tool(fs, lib)
+            val (code, out) = exec(t.name, t.check, dev)
+            val verdict = when {
+                code != 0 -> "Problems reported, or the check could not finish (code $code)"
+                fs == "ntfs" -> "Basic NTFS check passed. Only Windows chkdsk checks NTFS fully"
+                else -> "No problems found"
+            }
+            "$verdict\nNothing was changed\n\n$out"
+        }
+
+    suspend fun repair(path: String, start: Long, count: Long, fs: String, lib: String): String {
+        val t = tool(fs, lib)
+        val (code, out) = onPartition(path, start, count, false) { exec(t.name, t.repair, it) }
+        if (code !in t.fixedCodes) throw IOException("Repair did not finish (code $code)\n$out")
+        // Never trust the repair's own exit code: look again, read-only.
+        return "Repair ran. Check afterwards:\n" + check(path, start, count, fs, lib)
+    }
+
+    suspend fun grow(path: String, start: Long, count: Long, fs: String, lib: String): String {
+        onPartition(path, start, count, false) { dev ->
+            val (code, out) = exec("e2fsck", "-f -p", dev)
+            if (code !in setOf(0, 1, 2)) throw IOException("The file system has errors, so it was not resized\n$out")
+            val (r, msg) = exec("resize2fs", "", dev)
+            if (r != 0) throw IOException("Resize failed\n$msg")
+        }
+        return "File system now fills the partition. Check afterwards:\n" + check(path, start, count, fs, lib)
+    }
+}
