@@ -247,6 +247,9 @@ fun PartitionCard() {
                             OutlinedButton({ type = e.type; label = e.name; flag = e.active; ask = "change" }, enabled = editable && !e.locked) { Text("Name / type…") }
                             OutlinedButton({ ask = "delete" }, enabled = editable && !e.locked) { Text("Delete", color = cs.error) }
                         }
+                        if (r.fs == "apfs") OutlinedButton({
+                            task("Reading APFS…", false) { d, _ -> Apfs.report(d, r.start, r.count) }
+                        }, enabled = !running) { Text("Inspect APFS") }
                         OutlinedButton({ ask = "bootfix" }, enabled = !running) { Text("Repair boot sector") }
                         OutlinedButton({ ask = "imageout" }, enabled = !running) { Text("Back up to .img") }
                         OutlinedButton({ file = ""; ask = "imagein" }, enabled = !running && (e?.locked != true || e.logical)) { Text("Restore from .img…", color = cs.error) }
