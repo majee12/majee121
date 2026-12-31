@@ -23,7 +23,7 @@ fun DiskImageIcon() {
     if (Prefs.iconStyle != "circle") { IconTile(Ic.Disc, cs.primary); return }
     val face = cs.primaryContainer
     val shade = lerp(face, cs.primary, 0.45f)
-    Box(Modifier.size(44.dp)) {
+    Box(Modifier.size(44.dp * Prefs.iconScale)) {
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width * 0.82f
             val left = (size.width - w) / 2
@@ -41,7 +41,7 @@ fun DiskImageIcon() {
         }
         // Centred on the front face.
         Box(Modifier.fillMaxWidth().fillMaxHeight(0.86f), contentAlignment = Alignment.Center) {
-            Icon(Ic.Disc, null, Modifier.size(22.dp), tint = cs.onPrimaryContainer)
+            Icon(Ic.Disc, null, Modifier.size(22.dp * Prefs.iconScale), tint = cs.onPrimaryContainer)
         }
     }
 }

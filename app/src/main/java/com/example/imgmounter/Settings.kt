@@ -36,6 +36,7 @@ object Prefs {
     var bubbleSize by mutableStateOf(1)     // small, normal, large
     var bubbleOpacity by mutableStateOf(1f)
     var iconStyle by mutableStateOf("circle")
+    var iconScale by mutableStateOf(1f)
 
     fun load(ctx: Context) {
         val p = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
@@ -56,6 +57,7 @@ object Prefs {
         bubbleSize = p.getInt("bubble_size", 1)
         bubbleOpacity = p.getFloat("bubble_opacity", 1f)
         iconStyle = p.getString("icon_style", "circle") ?: "circle"
+        iconScale = p.getFloat("icon_scale", 1f)
     }
 
     fun save() {
@@ -63,7 +65,7 @@ object Prefs {
             ?.putBoolean("hidden", showHidden)?.putBoolean("folders_first", foldersFirst)?.putString("sort_key", sortKey)?.putBoolean("sort_desc", sortDesc)
             ?.putBoolean("folder_sizes_v2", folderSizes)?.putBoolean("writable", writable)
             ?.putBoolean("keep_running", keepRunning)?.putString("panel_look", panelLook)?.putString("bubble_look", bubbleLook)
-            ?.putInt("bubble_size", bubbleSize)?.putFloat("bubble_opacity", bubbleOpacity)?.putString("icon_style", iconStyle)?.apply()
+            ?.putInt("bubble_size", bubbleSize)?.putFloat("bubble_opacity", bubbleOpacity)?.putString("icon_style", iconStyle)?.putFloat("icon_scale", iconScale)?.apply()
     }
 }
 
@@ -173,6 +175,14 @@ fun SettingsDialog(onClose: () -> Unit) {
                                     color = if (Prefs.iconStyle == id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontWeight = if (Prefs.iconStyle == id) FontWeight.Bold else FontWeight.Normal)
                             }
+                        }
+                    }
+                }
+                SettingCard(Ic.Apps, "Icon size", "Makes icons smaller or bigger throughout the app.") {
+                    FlowRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ICON_SIZES.forEach { (scale, name) ->
+                            PopChip(Prefs.iconScale == scale, { Prefs.iconScale = scale; Prefs.save() }, { Text(name) })
                         }
                     }
                 }

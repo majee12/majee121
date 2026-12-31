@@ -41,8 +41,8 @@ private suspend fun readInfo(file: String): Info {
 @Composable
 private fun IconTile(big: Boolean = false) {
     val cs = MaterialTheme.colorScheme
-    Surface(color = cs.primaryContainer, shape = RoundedCornerShape(if (big) 22.dp else 14.dp), modifier = Modifier.size(if (big) 80.dp else 48.dp)) {
-        Box(contentAlignment = Alignment.Center) { Icon(Ic.Disc, null, Modifier.size(if (big) 36.dp else 24.dp)) }
+    Surface(color = cs.primaryContainer, shape = RoundedCornerShape(if (big) 22.dp else 14.dp), modifier = Modifier.size((if (big) 80.dp else 48.dp) * Prefs.iconScale)) {
+        Box(contentAlignment = Alignment.Center) { Icon(Ic.Disc, null, Modifier.size((if (big) 36.dp else 24.dp) * Prefs.iconScale)) }
     }
 }
 

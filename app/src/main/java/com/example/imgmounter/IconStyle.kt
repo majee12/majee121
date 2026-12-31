@@ -27,9 +27,16 @@ val ICON_STYLES = listOf(
     "leaf" to "Leaf", "mono" to "Mono", "ink" to "Ink"
 )
 
+val ICON_SIZES = listOf(0.7f to "Smallest", 0.85f to "Small", 1f to "Normal", 1.2f to "Big", 1.4f to "Biggest")
+
+/** A bare icon's size under the Icon size setting. Kept within what bars and buttons have room for. */
+fun barIconSize() = 24.dp * Prefs.iconScale.coerceAtMost(1.3f)
+
 /** Every boxed icon in the app is drawn here, in the style chosen in Settings. [accent] is the icon's own colour. */
 @Composable
 fun IconTile(icon: ImageVector, accent: Color, size: Dp = 44.dp, style: String = Prefs.iconStyle) {
+    @Suppress("NAME_SHADOWING")
+    val size = size * Prefs.iconScale
     val cs = MaterialTheme.colorScheme
     val square = RoundedCornerShape(size * 0.3f)
     val back = when (style) {

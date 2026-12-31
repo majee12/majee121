@@ -221,11 +221,11 @@ fun App(resumeTick: Int = 0) {
         snackbarHost = { SnackbarHost(snack) },
         bottomBar = {
             if (!wide) NavigationBar(containerColor = cs.surfaceContainer) {
-                NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Ic.Folder, null) }, label = { Text("Browse") })
-                NavigationBarItem(tab == 1, { tab = 1; refresh() }, { Icon(Ic.Disc, null) }, label = { Text("Mounted (${mounts.size})") })
-                NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Ic.Add, null) }, label = { Text("Create") })
-                NavigationBarItem(tab == 3, { tab = 3; refresh() }, { Icon(Ic.Usb, null) }, label = { Text("USB") })
-                NavigationBarItem(tab == 4, { tab = 4 }, { Icon(Ic.Flash, null) }, label = { Text("Flash") })
+                NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Ic.Folder, null, Modifier.size(barIconSize())) }, label = { Text("Browse") })
+                NavigationBarItem(tab == 1, { tab = 1; refresh() }, { Icon(Ic.Disc, null, Modifier.size(barIconSize())) }, label = { Text("Mounted (${mounts.size})") })
+                NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Ic.Add, null, Modifier.size(barIconSize())) }, label = { Text("Create") })
+                NavigationBarItem(tab == 3, { tab = 3; refresh() }, { Icon(Ic.Usb, null, Modifier.size(barIconSize())) }, label = { Text("USB") })
+                NavigationBarItem(tab == 4, { tab = 4 }, { Icon(Ic.Flash, null, Modifier.size(barIconSize())) }, label = { Text("Flash") })
             }
         }
     ) { pad ->
@@ -518,9 +518,9 @@ fun Browse(
                             Text("Location", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                             Text(path, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                        IconButton({ if (searching) closeSearch() else searching = true }) { Icon(if (searching) Ic.Close else Ic.Search, "Search") }
+                        IconButton({ if (searching) closeSearch() else searching = true }) { Icon(if (searching) Ic.Close else Ic.Search, "Search", Modifier.size(barIconSize())) }
                         Box {
-                            IconButton({ sortMenu = true }) { Icon(Ic.Sort, "Sort") }
+                            IconButton({ sortMenu = true }) { Icon(Ic.Sort, "Sort", Modifier.size(barIconSize())) }
                             DropdownMenu(sortMenu, { sortMenu = false }) {
                                 listOf("name" to "Name", "size" to "Size", "date" to "Date modified", "type" to "Type").forEach { (key, label) ->
                                     val arrow = if (Prefs.sortKey != key) "" else if (Prefs.sortDesc) "  ↓" else "  ↑"
@@ -531,7 +531,7 @@ fun Browse(
                                 DropdownMenuItem({ Text((if (Prefs.showHidden) "✓ " else "") + "Show hidden files") }, { Prefs.showHidden = !Prefs.showHidden; Prefs.save(); sortMenu = false })
                             }
                         }
-                        IconButton({ input = ""; dlg = "newfile" }) { Icon(Ic.File, "New text file") }
+                        IconButton({ input = ""; dlg = "newfile" }) { Icon(Ic.File, "New text file", Modifier.size(barIconSize())) }
                     }
                     Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton({ onPath(path.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }) }) {
