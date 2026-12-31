@@ -19,8 +19,8 @@ fun enclosingInstallApp(path: String): String? =
 /** Installers in [folder] and up to five folders below it: apps first, then packages and disk images. */
 suspend fun findInstallers(folder: String, newer: Boolean): List<String> {
     enclosingInstallApp(folder)?.let { return listOf(it) }
-    val files = if (newer) listOf("InstallAssistant*.pkg", "Install*.dmg", "*macOS*.dmg")
-        else listOf("InstallESD.dmg", "InstallOS.dmg", "InstallMacOSX.dmg", "InstallMacOSX.pkg", "Install*.dmg")
+    val files = if (newer) listOf("InstallAssistant*.pkg", "Install*.dmg", "*macOS*.dmg", "Install*.img", "*macOS*.img")
+        else listOf("InstallESD.dmg", "InstallOS.dmg", "InstallMacOSX.dmg", "InstallMacOSX.pkg", "Install*.dmg", "InstallESD.img", "InstallOS.img", "InstallMacOSX.img", "Install*.img")
     val names = files.joinToString(" -o ") { "-iname ${q(it)}" }
     // An app is listed as a whole; the files inside it are not listed again.
     val script = "find ${q(folder.trimEnd('/') + "/")} -maxdepth 6 \\( -type d -iname 'Install *.app' -prune -print \\) " +

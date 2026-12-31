@@ -388,7 +388,7 @@ fun DirectInstallCard() {
         )
     }
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Windows To Go (experimental)", style = MaterialTheme.typography.titleMedium)
             Text("Applies Windows onto a USB drive, a new virtual disk or an existing .img. No installer runs on the PC. Secure Boot may need to be off.", style = MaterialTheme.typography.bodySmall)
             if (keeping) Text("The disk keeps its own partition scheme. GPT and MBR are detected from it.", style = MaterialTheme.typography.bodySmall)

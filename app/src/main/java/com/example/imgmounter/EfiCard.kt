@@ -139,7 +139,7 @@ fun EfiCard() {
         dismissButton = { TextButton({ confirmLegacy = false }) { Text("Cancel") } }
     )
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("EFI partition", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PopChip(!toUsb, { toUsb = false }, { Text("Disk image") })

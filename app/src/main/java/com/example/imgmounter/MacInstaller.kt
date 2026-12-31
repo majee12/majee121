@@ -79,7 +79,7 @@ fun MacInstallerCard() {
     var busy by remember { mutableStateOf(false) }
 
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Download macOS installer", style = MaterialTheme.typography.titleMedium)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CHANNELS.forEachIndexed { i, c -> PopChip(channel == i, { if (!busy) { channel = i; list = emptyList(); status = "" } }, { Text(c.first) }) }

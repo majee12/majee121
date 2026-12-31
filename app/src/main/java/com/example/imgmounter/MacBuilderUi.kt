@@ -56,7 +56,7 @@ fun MacBuilderCard(busy: Boolean, act: (suspend () -> String) -> Unit) {
     val target = when (spoof) { "auto" -> auto; "none" -> null; else -> spoof }
 
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Build OpenCore for a Mac", style = MaterialTheme.typography.titleMedium)
             Choice("Target model", id, MAC_MODELS.map { it.id to it.id }) { id = it; spoof = "auto" }
             Choice("macOS", "$os ${MACOS.first { it.first == os }.second}", MACOS.map { it.first.toString() to "${it.first} ${it.second}" }) { os = it.toInt(); spoof = "auto" }

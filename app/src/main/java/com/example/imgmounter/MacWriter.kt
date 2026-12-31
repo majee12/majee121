@@ -182,7 +182,7 @@ private suspend fun writeInstaller(
         val need = if (legacy != null) legacy.length() * 3 + (3L shl 30)
             else if (media && isPkgFile) picked!!.length() * 2 + (5L shl 30)
             else if (media) File(appDir, "Contents/SharedSupport/SharedSupport.dmg").length() * 2 + (5L shl 30)
-            else if (isPkgFile) picked!!.length() * 3 + (5L shl 30) else 9L shl 30
+            else if (isPkgFile) picked!!.length() * 3 + (5L shl 30) else maxOf(9L shl 30, (picked?.length() ?: 0L) * 2 + (3L shl 30))
         if (work.usableSpace < need) return@withContext "Failed: free at least ${human(need)} on the phone first"
 
         val sevenZip = "$libDir/lib7zz.so"
@@ -577,7 +577,7 @@ fun MacWriterCard(newer: Boolean) {
     var onPhone by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(newer, refresh) {
         val names = if (newer) "-iname 'InstallAssistant*.pkg'"
-            else "\\( -iname InstallESD.dmg -o -iname InstallOS.dmg -o -iname InstallMacOSX.dmg -o -iname 'Install *.app' \\)"
+            else "\\( -iname InstallESD.dmg -o -iname InstallOS.dmg -o -iname InstallMacOSX.dmg -o -iname InstallESD.img -o -iname InstallOS.img -o -iname InstallMacOSX.img -o -iname 'Install *.app' \\)"
         onPhone = Root.run(ns("find /sdcard/ -maxdepth 4 $names 2>/dev/null"))
             .second.lines().filter { it.startsWith("/") }.map { it.replace("//", "/") }
     }
@@ -601,7 +601,7 @@ fun MacWriterCard(newer: Boolean) {
         val appDir = appPath.takeIf { it.isNotBlank() }?.let { File(it) }
         appDir?.let { dir -> macAppProblem(dir)?.let { result = it; return } }
         val picked = chosen.takeIf { it.isNotBlank() }?.let { File(it) }
-        if (picked != null && !isPkg(chosen) && !isDmg(chosen)) { result = "Choose a .pkg or .dmg file"; return }
+        if (picked != null && !isPkg(chosen) && !isDmg(chosen) && !chosen.endsWith(".img", ignoreCase = true)) { result = "Choose a .pkg, .dmg or .img file"; return }
         val src = if (appDir == null && picked == null && !newer) folder else null
         if (appDir == null && picked == null && src == null) {
             result = if (newer) "Choose an Install macOS app, InstallAssistant.pkg or a .dmg first" else "Download all the files first, or choose an app or .dmg"
@@ -627,9 +627,9 @@ fun MacWriterCard(newer: Boolean) {
     }
 
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Offline installer (experimental)", style = MaterialTheme.typography.titleMedium)
-            PathField(chosen, if (newer) "InstallAssistant.pkg or .dmg" else "Own .dmg or .pkg (blank uses the downloads)", true, setOf("pkg", "dmg")) { use(it) }
+            PathField(chosen, if (newer) "InstallAssistant.pkg, .dmg or .img" else "Own .dmg, .img or .pkg (blank uses the downloads)", true, setOf("pkg", "dmg", "img")) { use(it) }
             PathField(appPath, "Or an Install macOS .app folder", false) { appPath = enclosingInstallApp(it) ?: it; chosen = ""; result = "" }
             PathField(searchDir, "Or search a folder for an installer", false) { searchDir = it }
             if (searching) Text("Searching…")

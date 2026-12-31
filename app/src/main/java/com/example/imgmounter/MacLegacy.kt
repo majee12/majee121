@@ -6,7 +6,8 @@ import java.io.IOException
 // Sierra and older. The drive is Apple's BaseSystem volume, with its "Packages" link replaced by the
 // real packages from InstallESD.dmg. No installer .app is needed on it.
 
-private val LEGACY_NAMES = setOf("installesd.dmg", "installos.dmg", "installmacosx.dmg", "installmacosx.pkg")
+private val LEGACY_NAMES = setOf("installesd.dmg", "installos.dmg", "installmacosx.dmg", "installmacosx.pkg",
+    "installesd.img", "installos.img", "installmacosx.img")
 
 /** Apple's own download names for Yosemite, El Capitan and Sierra, or an InstallESD.dmg taken from an app. */
 fun isLegacyInstaller(f: File) = f.name.lowercase() in LEGACY_NAMES
@@ -28,7 +29,7 @@ suspend fun legacySource(sevenZip: String, input: File, work: File, step: (Strin
     fun find(dir: File, name: String) = dir.walkTopDown().firstOrNull { it.name.equals(name, ignoreCase = true) }
 
     var esd = input
-    if (!input.name.equals("InstallESD.dmg", ignoreCase = true)) {
+    if (!input.nameWithoutExtension.equals("InstallESD", ignoreCase = true)) {
         var outer = unpack(input, "outer")
         if (find(outer, "InstallESD.dmg") == null) {
             val pkg = outer.walkTopDown().firstOrNull { it.isFile && isPkg(it.name) }

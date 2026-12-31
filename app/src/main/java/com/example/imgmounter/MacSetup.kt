@@ -151,7 +151,7 @@ private suspend fun verify(r: MacOld, progress: (Float, String) -> Unit): String
 fun MacSetupCard() {
     var newer by remember { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("macOS installer", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PopChip(!newer, { newer = false }, { Text("Catalina & older") })
@@ -190,7 +190,7 @@ private fun OldMacCard() {
     }
 
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OLD_RELEASES.forEachIndexed { i, r ->
                     PopChip(pick == i, { if (!busy) { pick = i; release = null; status = "" } }, { Text(r.first) })

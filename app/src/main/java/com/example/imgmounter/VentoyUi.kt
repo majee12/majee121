@@ -145,7 +145,7 @@ fun VentoyCard() {
     }
 
     Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Badge(Ic.Usb, Hue.Blue); Spacer(Modifier.width(14.dp)); Text("Ventoy", style = MaterialTheme.typography.titleMedium)
             }

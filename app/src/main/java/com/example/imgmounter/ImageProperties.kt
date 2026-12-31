@@ -100,7 +100,7 @@ fun ImageProperties(start: String, onClose: () -> Unit, doJob: (suspend () -> St
                         Surface(color = cs.surfaceContainerLow, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxSize()) {
                             val d = info
                             if (d == null) Box(contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                            else Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            else Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconTile(big = true)
                                     Spacer(Modifier.width(16.dp))
@@ -170,7 +170,7 @@ fun ImageProperties(start: String, onClose: () -> Unit, doJob: (suspend () -> St
             onDismissRequest = { format = false },
             title = { Text(if (whole) "Format the whole image?" else "Format partition ${i + 1}?") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Everything on ${if (whole) "this image" else "this partition"} will be erased. This can't be undone.", color = cs.error)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("exfat", "fat32", "ntfs", "ext4", "f2fs", "apfs").forEach { PopChip(fs == it, { fs = it }, { Text(it) }) }

@@ -53,7 +53,7 @@ fun DmgCard() {
     }
 
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("DMG to IMG", style = MaterialTheme.typography.titleMedium)
             PathField(source, "Apple .dmg file", true) { source = it }
             PathField(folder, "Save .img in", false) { folder = it }

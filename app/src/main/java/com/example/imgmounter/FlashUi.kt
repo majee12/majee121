@@ -134,7 +134,7 @@ fun FlashScreen() {
         // Also the screen Windows To Go shares with the ISO writer.
         Kept(section == "iso") {
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Badge(Ic.Disc, Hue.Orange); Spacer(Modifier.width(14.dp))
                     Text("ISO or setup files", style = MaterialTheme.typography.titleMedium)
@@ -158,7 +158,7 @@ fun FlashScreen() {
             }
         }
         if (!wtg) Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Badge(Ic.Folder, Hue.Green); Spacer(Modifier.width(14.dp)); Text("Drive properties", style = MaterialTheme.typography.titleMedium)
                 }
@@ -187,7 +187,7 @@ fun FlashScreen() {
             }
         }
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Badge(Ic.Usb, Hue.Blue); Spacer(Modifier.width(14.dp)); Text("Write to", style = MaterialTheme.typography.titleMedium)
                 }

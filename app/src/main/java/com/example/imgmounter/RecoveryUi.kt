@@ -31,7 +31,7 @@ fun RecoveryCard() {
     val ready = !running && findRecovery(downloads, release.major) != null
 
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Startup system", style = MaterialTheme.typography.titleMedium)
             Text("Usually not needed: the app first builds the startup system from the installer. Download it only if creating the installer asks for it.")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

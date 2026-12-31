@@ -94,7 +94,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(
                 shapes = AppShapes,
                 colorScheme = cs
-            ) { App(resumes.intValue) }
+            ) { CompactUi { App(resumes.intValue) } }
         }
     }
 }
@@ -610,7 +610,7 @@ fun Browse(
     }
     if (sel.isEmpty()) FloatingActionButton(
         onClick = { input = ""; dlg = "mkdir" },
-        modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
+        modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp),
         containerColor = cs.primaryContainer, contentColor = cs.onPrimaryContainer, shape = RoundedCornerShape(20.dp)
     ) { Icon(Ic.NewFolder, "New folder") }
     }
@@ -683,7 +683,7 @@ fun MountedList(mounts: List<Mount>, onOpen: (String) -> Unit, onUnmount: (Mount
     LazyColumn(contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         itemsIndexed(mounts) { _, m ->
             Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(20.dp)) {
+                Column(Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Badge(Ic.Disc, Hue.Green); Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
@@ -733,7 +733,7 @@ fun MountDialog(
             }
         },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Volumes", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                 val ps = parts
                 if (ps == null) {
@@ -954,7 +954,7 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
             PopChip(mode == 2, { mode = 2 }, { Text("From folder (HFS+)") })
         }
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Badge(Ic.Disc, Hue.Orange); Spacer(Modifier.width(14.dp))
                     Text(listOf("Image file", "Image to format", "Pack a folder")[mode], style = MaterialTheme.typography.titleMedium)
@@ -984,7 +984,7 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
             }
         }
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Badge(Ic.Folder, Hue.Blue); Spacer(Modifier.width(14.dp)); Text(if (mode == 2) "Format" else "Format as", style = MaterialTheme.typography.titleMedium)
                 }
@@ -998,7 +998,7 @@ fun CreateScreen(onCreate: (String, Long, String, String, Boolean, Int, String) 
             }
         }
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-            Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Mount after finishing")
                     Text("Needs kernel support. Otherwise use Browse (no mount).", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
@@ -1043,7 +1043,7 @@ fun UsbScreen(
     var cd by remember(file) { mutableStateOf(file.endsWith(".iso", true)) }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Surface(color = if (status != null) cs.primaryContainer else cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(20.dp)) {
+            Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Badge(Ic.Usb, if (status != null) Hue.Green else Hue.Blue)
                     Spacer(Modifier.width(14.dp))
@@ -1057,7 +1057,7 @@ fun UsbScreen(
             }
         }
         Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 PathField(file, "Image", true, onChange = onFile)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {

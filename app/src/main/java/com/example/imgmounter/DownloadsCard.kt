@@ -16,7 +16,7 @@ fun DownloadsCard(installers: Boolean = false) {
     val shown = Downloads.tasks.filter { it.keep == installers }
     if (shown.isEmpty()) return
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Downloads", style = MaterialTheme.typography.titleMedium)
             shown.forEach { t ->
                 Text(t.title)

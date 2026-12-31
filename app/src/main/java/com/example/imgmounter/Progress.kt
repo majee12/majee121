@@ -108,7 +108,7 @@ fun FloatingTasks() {
     Box(Modifier.fillMaxSize()) {
         Column(
             Modifier.align(Alignment.BottomEnd).safeDrawingPadding().padding(end = 12.dp, bottom = 96.dp),
-            horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Floating.tasks.forEach { t -> key(t) { Bubble(t) } }
         }
@@ -185,7 +185,7 @@ private fun FullProgress(task: FloatTask, seconds: Long) {
                     }
                 }
                 Surface(color = cs.surfaceContainerLow, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         SignalPanel(fraction)
                         Text(label.ifEmpty { "Working…" }, style = MaterialTheme.typography.titleMedium)
                         if (alone && Live.done > 0) Text(
@@ -252,7 +252,7 @@ fun Kept(active: Boolean, content: @Composable ColumnScope.() -> Unit) {
 fun ProgressCard(label: String, fraction: Float, modifier: Modifier = Modifier, onCancel: (() -> Unit)? = null) {
     val cs = MaterialTheme.colorScheme
     Surface(color = cs.secondaryContainer, shape = RoundedCornerShape(28.dp), modifier = modifier.fillMaxWidth().padding(16.dp, 4.dp)) {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(label.ifEmpty { "Working…" }, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = cs.onSecondaryContainer)
                 if (Live.speed.isNotEmpty()) Text(Live.speed, Modifier.padding(end = 10.dp), style = MaterialTheme.typography.labelMedium)
