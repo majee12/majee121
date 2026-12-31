@@ -608,8 +608,6 @@ fun MacWriterCard(newer: Boolean) {
             return
         }
         val usb = if (toUsb) drive ?: return else null
-        // Read here: "return" isn't allowed inside the background job below, and this is what was on screen at the tap.
-        val target = if (part) slot ?: return else null
         // Looked up again on tap: files may have been added or deleted since the card was drawn.
         val image = if (!toUsb && intoImage) oldImage else freeImage(imageName)
         saving = image
@@ -618,7 +616,7 @@ fun MacWriterCard(newer: Boolean) {
         running = true; writing = false; result = ""; frac = -1f; Live.clear()
         job = Background.scope.launch {
             try {
-                Background.working(ctx) { result = writeInstaller(ctx.applicationInfo.nativeLibraryDir, src, picked, appDir, usb, image, target, { writing = true }, { phase = it }) { frac = it } }
+                Background.working(ctx) { result = writeInstaller(ctx.applicationInfo.nativeLibraryDir, src, picked, appDir, usb, image, if (part) slot ?: return else null, { writing = true }, { phase = it }) { frac = it } }
             } catch (e: CancellationException) {
                 result = "Cancelled. Nothing was written to the target"
                 throw e

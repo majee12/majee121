@@ -36,6 +36,7 @@ fun FlashScreen() {
     var dmg by remember { mutableStateOf(false) }
     var repair by remember { mutableStateOf(false) }
     var mac by remember { mutableStateOf(false) }
+    var disks by remember { mutableStateOf(false) }
     var wtgIndex by remember { mutableStateOf("1") }
     var wtgGb by remember { mutableStateOf("32") }
     var cluster by remember { mutableIntStateOf(0) }
@@ -111,17 +112,19 @@ fun FlashScreen() {
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PopChip(!mac && !repair && !efi && !dmg && !ventoy && !wtg, { mac = false; repair = false; dmg = false; efi = false; ventoy = false; wtg = false }, { Text("Bootable ISO (UEFI)") })
-            PopChip(!mac && !repair && !efi && !dmg && !ventoy && wtg, { mac = false; repair = false; dmg = false; efi = false; ventoy = false; wtg = true }, { Text("Windows To Go") })
-            PopChip(!mac && !repair && !efi && !dmg && ventoy, { mac = false; repair = false; dmg = false; efi = false; ventoy = true }, { Text("Ventoy") })
-            PopChip(!mac && !repair && efi, { mac = false; repair = false; dmg = false; efi = true }, { Text("EFI / OpenCore") })
-            PopChip(!mac && !repair && dmg, { mac = false; repair = false; dmg = true; efi = false; ventoy = false }, { Text("DMG → IMG") })
-            PopChip(!mac && repair, { mac = false; repair = true }, { Text("Check & repair") })
-            PopChip(mac, { mac = true }, { Text("macOS installer") })
+            PopChip(!disks && !mac && !repair && !efi && !dmg && !ventoy && !wtg, { disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = false; wtg = false }, { Text("Bootable ISO (UEFI)") })
+            PopChip(!disks && !mac && !repair && !efi && !dmg && !ventoy && wtg, { disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = false; wtg = true }, { Text("Windows To Go") })
+            PopChip(!disks && !mac && !repair && !efi && !dmg && ventoy, { disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = true }, { Text("Ventoy") })
+            PopChip(!disks && !mac && !repair && efi, { disks = false; mac = false; repair = false; dmg = false; efi = true }, { Text("EFI / OpenCore") })
+            PopChip(!disks && !mac && !repair && dmg, { disks = false; mac = false; repair = false; dmg = true; efi = false; ventoy = false }, { Text("DMG → IMG") })
+            PopChip(!disks && !mac && repair, { disks = false; mac = false; repair = true }, { Text("Check & repair") })
+            PopChip(!disks && mac, { disks = false; mac = true }, { Text("macOS installer") })
+            PopChip(disks, { disks = true }, { Text("Partitions & recovery") })
         }
         // Bootable ISO uses the controls below; every other mode has its own card.
         DownloadsCard()
-        val section = when { mac -> "mac"; repair -> "repair"; dmg -> "dmg"; efi -> "efi"; ventoy -> "ventoy"; wtg -> "wtg"; else -> "iso" }
+        val section = when { disks -> "disks"; mac -> "mac"; repair -> "repair"; dmg -> "dmg"; efi -> "efi"; ventoy -> "ventoy"; wtg -> "wtg"; else -> "iso" }
+        Kept(section == "disks") { PartitionCard() }
         Kept(section == "mac") { MacSetupCard() }
         Kept(section == "repair") { CheckDiskCard() }
         Kept(section == "dmg") { DmgCard() }
