@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.tukaani.xz.XZInputStream
 import java.io.*
+import java.security.MessageDigest
 import java.util.zip.InflaterInputStream
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
@@ -78,6 +79,48 @@ fun pkgDmgs(path: String): List<PkgDmg> = try {
         }
     }
 } catch (e: Exception) { emptyList() }
+
+/** Size and SHA-1 that a package's own table of contents lists for [name]. */
+class XarSum(val size: Long, val sha1: String?)
+
+fun xarSum(path: String, name: String): XarSum? = try {
+    RandomAccessFile(path, "r").use { raf ->
+        if (raf.readInt() != 0x78617221) return null
+        val header = raf.readUnsignedShort()
+        raf.readUnsignedShort()
+        val packed = raf.readLong()
+        val full = raf.readLong()
+        if (packed !in 1..(16L shl 20) || full !in 1..(64L shl 20)) return null
+        val input = ByteArray(packed.toInt())
+        raf.seek(header.toLong()); raf.readFully(input)
+        val xml = InflaterInputStream(input.inputStream()).use { it.readBytes() }
+        val files = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(xml.inputStream()).getElementsByTagName("file")
+        (0 until files.length).map { files.item(it) as Element }.firstOrNull { it.child("name")?.textContent == name }
+            ?.child("data")?.let { data ->
+                val size = data.child("size")?.textContent?.trim()?.toLongOrNull() ?: return null
+                val sum = data.child("extracted-checksum")
+                XarSum(size, sum?.takeIf { it.getAttribute("style").equals("sha1", true) }?.textContent?.trim())
+            }
+    }
+} catch (e: Exception) { null }
+
+/** Why [file], unpacked from a package, doesn't match [want]; null when it does. [read] gets the bytes hashed so far. */
+fun xarProblem(file: File, want: XarSum, read: (Long) -> Unit = {}): String? {
+    if (file.length() != want.size) return "${file.name} is ${file.length()} bytes and should be ${want.size}"
+    if (want.sha1 == null) return null
+    val hash = MessageDigest.getInstance("SHA-1")
+    var done = 0L
+    file.inputStream().use { input ->
+        val buf = ByteArray(1 shl 20)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            hash.update(buf, 0, n); done += n; read(done)
+        }
+    }
+    val got = hash.digest().joinToString("") { "%02x".format(it) }
+    return if (got.equals(want.sha1, true)) null else "${file.name} doesn't match the package's checksum"
+}
 
 /** Decompresses a package Payload (pbzx or gzip) into the cpio archive inside it. */
 fun decodePayload(src: File, out: OutputStream) {

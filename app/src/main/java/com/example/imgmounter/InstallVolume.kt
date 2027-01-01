@@ -67,3 +67,29 @@ fun copyScript(image: HfsImage): String {
     }
     return out.toString()
 }
+
+/**
+ * Shell lines that read the volume on $d back and compare it with what was meant to be written: the
+ * structures in [head], then every file. A drive can accept writes and still lose them without any error.
+ */
+fun checkScript(image: HfsImage, head: String, sum: String): String {
+    val out = StringBuilder()
+    val read = "dd if=\$d bs=1048576 iflag=skip_bytes,count_bytes skip=\$1 count=\$2 2>/dev/null | sha1sum > ${q(sum)}"
+    out.append("readback() { $read; got=\$(cat ${q(sum)}); }\n")
+    // For a huge file: report every second how much sha1sum has taken in, for the progress display.
+    out.append("readbig() { $read & P=\$!; while kill -0 \$P 2>/dev/null; do sleep 1; ")
+    out.append("set -- \$(grep '^rchar' /proc/\$P/io 2>/dev/null); [ -n \"\$2\" ] && echo \"AT \$2\"; done; wait \$P; got=\$(cat ${q(sum)}); }\n")
+    fun check(name: String, source: String, at: Long, size: Long) {
+        out.append("echo \"checking \"${q(name)}\n")
+        out.append("want=\$(sha1sum < ${q(source)}); ${if (size > (64L shl 20)) "readbig" else "readback"} $at $size\n")
+        out.append("[ \"\$got\" = \"\$want\" ] || fail \"The drive did not keep \"${q(name)}\". Try another USB drive or port\"\n")
+    }
+    check("the volume's file list", head, 0, image.head.size.toLong())
+    var done = 0L
+    for ((source, block, size) in image.copies) {
+        out.append("echo \"BASE $done\"\n")
+        check(source.substringAfterLast('/'), source, block * 4096, size)
+        done += size
+    }
+    return out.toString()
+}

@@ -202,6 +202,14 @@ private suspend fun writeInstaller(
             val pkg = File(work, "pkg")
             val payload = pkg.walkTopDown().firstOrNull { it.isFile && it.name == "Payload" }
                 ?: throw IOException("the installer package has no Payload")
+            step("Checking the installer package")
+            // Unpacking carries on past a damaged or cut-off file, and the Mac only notices at install time.
+            for (unpacked in pkg.walkTopDown().filter { it.isFile && (it.name == "Payload" || it.name == "SharedSupport.dmg") }) {
+                val want = xarSum(file.path, unpacked.name) ?: continue
+                xarProblem(unpacked, want) { done ->
+                    running.ensureActive(); Live.bytes(done, want.size); progress(done.toFloat() / want.size.coerceAtLeast(1))
+                }?.let { throw IOException("$it. Download the installer again, and keep enough free space. Nothing was erased") }
+            }
             val cpio = File(work, "app.cpio")
             step("Decompressing the installer app")
             cpio.outputStream().buffered().use { decodePayload(payload, CountingStream(it)) }
@@ -414,6 +422,7 @@ private suspend fun writeInstaller(
         val target = usb?.path ?: realPath(image)
         // The volume is either built complete here, or starts as a copy of the startup system and is added to.
         val copySystem = "track dd if=${q(base.path)} of=${'$'}d bs=1048576 iflag=skip_bytes,count_bytes skip=${hfs.offset} count=${hfs.size} 2>/dev/null || fail 'Could not copy BaseSystem'"
+        var checks = "" // reads every file back from the target
         val fillVolume = if (!media) copySystem else {
             val bytes = hfsSectors * 512
             report("Laying out the installer volume")
@@ -422,6 +431,8 @@ private suspend fun writeInstaller(
             File(work, "copy.sh").writeText(copyScript(volume))
             val first = File(work, "data-head").apply { writeBytes(volume.head) }
             val last = File(work, "data-alt").apply { writeBytes(volume.alt) }
+            File(work, "check.sh").writeText(checkScript(volume, realPath(first.path), realPath(File(work, "sum").path)))
+            checks = ". ${q(File(work, "check.sh").path)}"
             "dd if=${q(first.path)} of=${'$'}d bs=4096 conv=notrunc 2>/dev/null || fail 'Could not format the installer volume'\n" +
                 "dd if=${q(last.path)} of=${'$'}d bs=512 seek=${(bytes - 1024) / 512} conv=notrunc 2>/dev/null || fail 'Could not format the installer volume'"
         }
@@ -461,6 +472,14 @@ private suspend fun writeInstaller(
             else "track ${q(tool)} ${'$'}d ${hfsSectors * 512} ${q(manifest.path)} 2>&1 || fail 'Could not add the installer files'",
             "echo 'STEP Saving everything to the drive. This can take several minutes'",
             "sync; losetup -d ${'$'}d; d=",
+            *(if (!media) emptyArray() else arrayOf(
+                "echo 'STEP Checking what was written'",
+                // Forget what is cached, so the reads come from the drive itself.
+                "blockdev --flushbufs ${q(target)} 2>/dev/null; echo 3 > /proc/sys/vm/drop_caches",
+                "d=${'$'}(losetup -f); losetup -r -o ${hfsStart * 512} -S ${hfsSectors * 512} ${'$'}d ${q(target)} || fail 'No loop device'",
+                checks,
+                "losetup -d ${'$'}d; d="
+            )),
             if (usb != null) "blockdev --flushbufs ${q(target)}; blockdev --rereadpt ${q(target)} 2>/dev/null" else ":",
             "echo OK"
         ).joinToString("\n")
@@ -478,6 +497,7 @@ private suspend fun writeInstaller(
                     val stage = line.removePrefix("STEP ")
                     expected = when {
                         stage == "Adding the installer files" -> total
+                        stage == "Checking what was written" -> total
                         stage.startsWith("Copying") -> hfs.size
                         else -> 0L
                     }
@@ -497,6 +517,12 @@ private suspend fun writeInstaller(
                     if (expected > 0) progress((read.toFloat() / expected).coerceAtMost(0.99f))
                     true
                 }
+                line.startsWith("checking ") -> {
+                    val path = line.removePrefix("checking ")
+                    report("Checking $path")
+                    Live.add(path)
+                    true
+                }
                 line.startsWith("adding ") -> {
                     val path = line.removePrefix("adding ")
                     report("Adding " + path.substringAfterLast('/') + (sizes[path]?.let { " (" + human(it) + ")" } ?: ""))
@@ -511,7 +537,8 @@ private suspend fun writeInstaller(
         else if (code == 0 && out.lines().any { it == "OK" } && media)
             "Installer written to ${usb?.title ?: image}. Hold Option while the Mac starts (on a PC, use your OpenCore menu) " +
                 "and pick $label. The installer opens by itself. On a Mac with a T2 chip, first allow booting from external " +
-                "media: start with Command-R and open Startup Security Utility."
+                "media: start with Command-R and open Startup Security Utility.\nEvery file was read back and matches. If the Mac still " +
+                "says the installer is damaged, check its clock: Utilities > Terminal, type date."
         else if (code == 0 && out.lines().any { it == "OK" } && app != null)
             "Installer written to ${usb?.title ?: image}. Hold Option while the Mac starts and pick it. To install with no internet, " +
                 "don't use Reinstall macOS: open Utilities > Terminal and run:\nbash /start.command"
