@@ -203,14 +203,14 @@ private fun UsbCard(usb: UsbBlock, mounts: List<Mount>, onJob: (suspend () -> St
 
 @Composable
 fun MountedList(mounts: List<Mount>, onOpen: (String) -> Unit, onJob: (suspend () -> String) -> Unit, onUnmount: (Mount) -> Unit) {
-    var drives by remember { mutableStateOf<List<UsbBlock>>(emptyList()) }
     var tick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(tick, mounts) { drives = usbBlocks() }
+    val drives = rememberUsbBlocks(true, tick) // rescans by itself when a drive is plugged in or removed
     LazyColumn(contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         itemsIndexed(mounts) { _, m -> MountCard(m, onOpen, onUnmount) }
         itemsIndexed(drives) { _, d -> UsbCard(d, mounts, onJob) }
         item {
             if (mounts.isEmpty() && drives.isEmpty()) Text("Nothing mounted and no USB drive found", Modifier.padding(16.dp))
+            if (drives.isEmpty()) UsbHint()
             OutlinedButton({ tick++ }) { Text("Look for USB drives") }
         }
     }

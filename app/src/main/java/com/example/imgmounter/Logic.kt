@@ -208,6 +208,18 @@ private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Bool
     val binds = if (visible && !ro) "chmod 0777 ${q(mp)} 2>/dev/null; $bindCmd" else bindCmd
     val types = fsOrderFor(file, offset, fs)
     val real = realPath(file)
+    // The device must end where the volume ends: HFS+ keeps a spare header there, and the writing driver
+    // refuses the volume when the device runs on to the end of the disk.
+    var window = length
+    if (window == 0L && offset > 0) window = parsePartitions(file).firstOrNull { it.offset == offset }?.size ?: 0L
+    if (detectFs(real, offset) == "hfsplus") {
+        val h = readBytes(real, offset + 1024, 48)
+        if (h.size >= 48) {
+            fun be(at: Int) = (0 until 4).fold(0L) { n, i -> (n shl 8) or (h[at + i].toLong() and 0xff) }
+            val volume = be(40) * be(44) // block size times block count
+            if (volume > 0 && (window == 0L || volume < window)) window = volume
+        }
+    }
     val imgview = "${Drivers.nativeDir}/${Drivers.IMGVIEW_LIB}"
     // Bundled FUSE driver, tried only after the kernel attempts. Source is the loop device if one was attached,
     // otherwise an imgview file that exposes the same byte range.
@@ -258,7 +270,7 @@ private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Bool
             SRC=@DEV
           elif [ -x ${q(imgview)} ]; then
             mkdir -p ${q(view)}
-            ${q(imgview)} ${if (ro) "ro" else "rw"} ${q(real)} $offset $length ${q(view)} >/dev/null 2>&1
+            ${q(imgview)} ${if (ro) "ro" else "rw"} ${q(real)} $offset $window ${q(view)} >/dev/null 2>&1
             sleep 1
             [ -e ${q("$view/disk")} ] && SRC=${q("$view/disk")}
           fi
@@ -281,8 +293,8 @@ private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Bool
         fi
         LOOPED=0
         if [ -n "@DEV" ]; then
-          losetup {{RO}} {{OFF}} @DEV {{F}} 2>/dev/null && LOOPED=1
-          [ "@LOOPED" = 0 ] && losetup {{OFF}} @DEV {{F}} 2>/dev/null && LOOPED=1
+          losetup {{RO}} {{OFF}} {{SZ}} @DEV {{F}} 2>/dev/null && LOOPED=1
+          [ "@LOOPED" = 0 ] && losetup {{OFF}} {{SZ}} @DEV {{F}} 2>/dev/null && LOOPED=1
         fi
         mkdir -p {{MP}}
         chmod 777 {{ROOT}} 2>/dev/null
@@ -308,7 +320,7 @@ private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Bool
         echo "Mount failed. @LAST"
         exit 1
     """.trimIndent().replace("@", "$")
-        .replace("{{RO}}", if (ro) "-r" else "").replace("{{OFF}}", if (offset > 0) "-o $offset" else "")
+        .replace("{{SZ}}", if (window > 0) "-S $window" else "").replace("{{RO}}", if (ro) "-r" else "").replace("{{OFF}}", if (offset > 0) "-o $offset" else "")
         .replace("{{OPT}}", if (ro) "ro" else "rw").replace("{{F}}", q(real))
         .replace("{{SPACED}}", q(" $mp ")).replace("{{MP}}", q(mp)).replace("{{ROOT}}", q(root)).replace("{{TYPES}}", types).replace("{{SHOW}}", disp(mp)).replace("{{BINDS}}", binds)
         .replace("{{USERSPACE}}", userspace).replace("{{UMASK}}", if (visible) ",umask=0000" else "")

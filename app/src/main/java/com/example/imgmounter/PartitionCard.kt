@@ -400,14 +400,17 @@ fun PartitionCard() {
     if ((ask == "resize" || ask == "split") && r != null && target != null) {
         val split = ask == "split"
         val lib = ctx.applicationInfo.nativeLibraryDir
-        val resizable = r.fs.startsWith("ext") || r.fs == "ntfs" && File(lib, "libntfsresize.so").exists()
+        val hfs = r.fs == "hfsplus" || r.fs == "hfs"
+        val resizable = r.fs.startsWith("ext") || r.fs == "ntfs" && File(lib, "libntfsresize.so").exists() ||
+            (hfs || r.fs == "fat16" || r.fs == "fat32") && File(lib, "libfsresize.so").exists()
+        val canGrowInside = resizable && !hfs // libparted can only make HFS+ smaller
         // Smallest size that loses nothing: the tools decide for ext and NTFS, others can't go below their own size.
         val min = when {
             r.blank || resizable -> 2048L
             r.fsSectors > 0 -> (r.fsSectors + 2047) / 2048 * 2048
             else -> r.count
         }
-        ResizeDialog(split, r.label, r.fs, r.count, min, Parts.room(now.table, target), resizable, FORMATS, { ask = "" }) { c ->
+        ResizeDialog(split, r.label, r.fs, r.count, min, Parts.room(now.table, target), canGrowInside, FORMATS, { ask = "" }) { c ->
             ask = ""
             task(if (split) "Splitting the partition…" else "Resizing the partition…", true) { d, p ->
                 val old = Parts.load(d)
@@ -426,7 +429,7 @@ fun PartitionCard() {
                 if (smaller && resizable && !c.erase) FsTools.resize(p, r.start, r.count, r.fs, lib, c.first)
                 Parts.write(d, table)
                 var note = ""
-                if (!smaller && resizable) FsTools.resize(p, r.start, c.first, r.fs, lib, null)
+                if (!smaller && canGrowInside) FsTools.resize(p, r.start, c.first, r.fs, lib, null)
                 else if (!smaller && !r.blank) note = " The file system inside kept its old size."
                 if (split) {
                     if (c.erase) {
