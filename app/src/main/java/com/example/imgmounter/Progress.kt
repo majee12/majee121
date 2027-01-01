@@ -1,5 +1,15 @@
 package com.example.imgmounter
 
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import kotlinx.coroutines.flow.first
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -67,6 +77,9 @@ class FloatTask {
     /** Reads the job's state directly, for the overlay; null once the job has ended. */
     var live: () -> Now? = { null }
     var done by mutableStateOf(false)
+    /** Where the bubble was dragged to, and where it sits on screen: the genie animation ends there. */
+    var drag by mutableStateOf(Offset.Zero)
+    var dock by mutableStateOf<Rect?>(null)
     val started = android.os.SystemClock.elapsedRealtime()
 }
 
@@ -106,51 +119,102 @@ fun FloatingTasks() {
         while (true) { kotlinx.coroutines.delay(1000); now = android.os.SystemClock.elapsedRealtime(); Live.flush() }
     }
     Box(Modifier.fillMaxSize()) {
+        val windows = Floating.tasks.map { t -> key(t) { rememberTaskWindow(t) } }
         Column(
             Modifier.align(Alignment.BottomEnd).safeDrawingPadding().padding(end = 12.dp, bottom = 96.dp),
             horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Floating.tasks.forEach { t -> key(t) { Bubble(t) } }
+            windows.forEach { w ->
+                val open = w.task.expanded && !w.task.done
+                // While the window is flying the bubble is laid out but unseen, to give the animation its target.
+                if (w.flying || (!open && !w.full)) key(w.task) { Bubble(w.task, unseen = w.flying) }
+            }
         }
-        Floating.tasks.forEach { t ->
-            key(t) {
-                val shown = remember { MutableTransitionState(false) }
-                shown.targetState = t.expanded && !t.done
-                val corner = TransformOrigin(0.9f, 0.9f)
+        windows.forEach { w ->
+            key(w.task) {
+                val t = w.task
+                // Only the first appearance grows in; coming back from the bubble is the genie's job.
                 AnimatedVisibility(
-                    shown,
-                    enter = scaleIn(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow), 0.2f, corner) + fadeIn(),
-                    exit = scaleOut(tween(250), 0.2f, corner) + fadeOut(tween(250))
+                    w.full,
+                    enter = if (w.shot == null) scaleIn(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow), 0.2f, TransformOrigin(0.9f, 0.9f)) + fadeIn() else EnterTransition.None,
+                    exit = ExitTransition.None
                 ) {
                     androidx.activity.compose.BackHandler(t.expanded) { t.expanded = false }
-                    FullProgress(t, (now - t.started) / 1000)
+                    Box(Modifier.drawWithContent {
+                        w.layer.record { this@drawWithContent.drawContent() }
+                        drawLayer(w.layer)
+                    }) { FullProgress(t, (now - t.started) / 1000) }
                 }
+                val shot = w.shot
+                val dock = t.dock
+                if (w.flying && shot != null && dock != null) GenieFlight(shot, dock) { w.progress.value }
             }
         }
     }
 }
 
+/** What is on screen for one job: the full window, the picture of it in flight, or neither (just the bubble). */
+private class TaskWindow(val task: FloatTask, val layer: GraphicsLayer) {
+    var full by mutableStateOf(false)
+    var flying by mutableStateOf(false)
+    var shot by mutableStateOf<ImageBitmap?>(null)
+    /** 0 = open, 1 = in the bubble. */
+    val progress = Animatable(0f)
+}
+
+@Composable
+private fun rememberTaskWindow(t: FloatTask): TaskWindow {
+    val layer = rememberGraphicsLayer()
+    val w = remember { TaskWindow(t, layer) }
+    val open = t.expanded && !t.done
+    // A tap in the middle of a flight restarts this, and the animation turns round from where it is.
+    LaunchedEffect(open) {
+        val motion = tween<Float>(520, easing = LinearEasing)
+        if (open) {
+            if (!w.full) {
+                if (!w.flying && w.shot != null && t.dock != null) {
+                    w.progress.snapTo(1f)
+                    w.flying = true
+                }
+                if (w.flying) w.progress.animateTo(0f, motion)
+                w.full = true
+                w.flying = false
+            }
+        } else {
+            if (w.full) {
+                // The picture is taken while the window is still there.
+                w.shot = try { w.layer.toImageBitmap() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+                w.progress.snapTo(0f)
+                t.dock = null
+                w.flying = w.shot != null
+                w.full = false
+            }
+            if (w.flying) {
+                snapshotFlow { t.dock }.first { it != null }
+                w.progress.animateTo(1f, motion)
+                w.flying = false
+            }
+        }
+    }
+    return w
+}
+
 /** The minimized job: a small signal panel with what it is doing. Drag to move, tap to open. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Bubble(t: FloatTask) {
-    var drag by remember { mutableStateOf(Offset.Zero) }
-    AnimatedVisibility(
-        visible = !t.expanded,
-        enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
-        exit = scaleOut() + fadeOut()
-    ) {
+private fun Bubble(t: FloatTask, unseen: Boolean) {
         Surface(
             onClick = { if (t.done) Floating.tasks.remove(t) else t.expanded = true },
             color = androidx.compose.ui.graphics.Color.Transparent, shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.offset { IntOffset(drag.x.roundToInt(), drag.y.roundToInt()) }
-                .pointerInput(Unit) { detectDragGestures { change, amount -> change.consume(); drag += amount } }
+            modifier = Modifier.offset { IntOffset(t.drag.x.roundToInt(), t.drag.y.roundToInt()) }
+                .onGloballyPositioned { t.dock = it.boundsInRoot() }
+                .alpha(if (unseen) 0f else 1f)
+                .pointerInput(Unit) { detectDragGestures { change, amount -> change.consume(); t.drag += amount } }
         ) {
             val alone = Floating.tasks.count { !it.done } == 1
             val speed = if (alone && Live.speed.isNotEmpty()) Live.speed + " · " else ""
             SignalBubble(t.title, if (t.done) "Ended. See its screen" else speed + t.label, t.fraction, t.done)
         }
-    }
 }
 
 @Composable
