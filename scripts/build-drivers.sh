@@ -478,10 +478,16 @@ fetch_fsckhfs() {
   needed="$("$BIN/llvm-readelf" -d "$bin" | grep NEEDED | grep -v -e libc.musl -e 'libcrypto.so.3')"
   [ -z "$needed" ] || { echo "fsck_hfs needs more libraries: $needed"; return 1; }
   # Android only unpacks files named lib*.so, so libcrypto.so.3 is renamed, and fsck told the new (shorter) name.
-  local crypto; crypto="$(find "$d/root" -type f -name 'libcrypto.so.3' | head -1)"
-  [ -n "$crypto" ] || { echo "no libcrypto in the package"; return 1; }
-  python3 -c 'import sys; p=sys.argv[1]; b=open(p,"rb").read(); old=b"libcrypto.so.3\0"; assert old in b; open(p,"wb").write(b.replace(old, b"libhfscr.so".ljust(len(old), b"\0")))' "$bin" || return 1
-  install_lib "$crypto" libhfscr.so && install_lib "$d/root/lib/ld-musl-$arch.so.1" libmuslld.so && install_lib "$bin" libfsckhfs.so
+  # Only some hfsprogs builds link libcrypto at all; without it there is nothing to rename or bundle.
+  if "$BIN/llvm-readelf" -d "$bin" | grep NEEDED | grep -q 'libcrypto\.so\.3'; then
+    local crypto; crypto="$(find "$d/root" -type f -name 'libcrypto.so.3' | head -1)"
+    [ -n "$crypto" ] || { echo "no libcrypto in the package"; return 1; }
+    python3 -c 'import sys; p=sys.argv[1]; b=open(p,"rb").read(); old=b"libcrypto.so.3\0"; assert old in b; open(p,"wb").write(b.replace(old, b"libhfscr.so".ljust(len(old), b"\0")))' "$bin" || return 1
+    install_lib "$crypto" libhfscr.so || return 1
+  else
+    echo "fsck_hfs does not link libcrypto"
+  fi
+  install_lib "$d/root/lib/ld-musl-$arch.so.1" libmuslld.so && install_lib "$bin" libfsckhfs.so
 }
 fetch_fsckhfs >"$WORK/fsckhfs.log" 2>&1 || echo "::warning::fsck_hfs not bundled (see fsckhfs.log)"
 cat "$WORK/fsckhfs.log"
