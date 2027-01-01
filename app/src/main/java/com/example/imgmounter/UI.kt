@@ -251,7 +251,7 @@ fun App(resumeTick: Int = 0) {
                             else -> { pick = f }
                         }
                     }, { b -> job { b() } })
-                    1 -> MountedList(mounts, onOpen = { go(disp(it)); tab = 0 }) { m -> job { p -> p.begin("Unmounting…", "Unmount"); unmountImage(m) } }
+                    1 -> MountedList(mounts, onOpen = { go(disp(it)); tab = 0 }, onJob = { b -> job { b() } }) { m -> job { p -> p.begin("Unmounting…", "Unmount"); unmountImage(m) } }
                     2 -> CreateScreen { file, bytes, fs, label, mnt, mode, src ->
                         job { p ->
                             if (mounts.any { it.file == realPath(file) }) "Unmount that image first"
@@ -668,46 +668,6 @@ fun Browse(
     }
 }
 
-@Composable
-fun MountedList(mounts: List<Mount>, onOpen: (String) -> Unit, onUnmount: (Mount) -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    if (mounts.isEmpty()) {
-        Box(Modifier.fillMaxSize().padding(32.dp), Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Badge(Ic.Disc, Hue.Green); Spacer(Modifier.height(12.dp))
-                Text("Nothing mounted", style = MaterialTheme.typography.titleMedium)
-                Text("Pick an image in Browse to mount it", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-            }
-        }
-        return
-    }
-    LazyColumn(contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        itemsIndexed(mounts) { _, m ->
-            Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Badge(Ic.Disc, Hue.Green); Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(m.file.substringAfterLast('/'), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(disp(m.mp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Pill("● Mounted", cs.primaryContainer, cs.onPrimaryContainer)
-                    }
-                    HorizontalDivider(Modifier.padding(vertical = 14.dp), color = cs.outlineVariant)
-                    Row {
-                        Stat("Filesystem", m.fs, Modifier.weight(1f))
-                        Stat("Loop device", m.dev.substringAfterLast('/'), Modifier.weight(1f))
-                    }
-                    Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                        TextButton({ onUnmount(m) }) { Text("Unmount") }
-                        FilledTonalButton({ onOpen(m.mp) }) { Text("Open files") }
-                    }
-                }
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MountDialog(
@@ -761,6 +721,7 @@ fun MountDialog(
                         PopChip(fs == it, { fs = it }, { Text(it) })
                     }
                 }
+                part?.takeIf { it.fs == "hfsplus" }?.let { JournalButton(file, it) }
                 if (eff in setOf("hfsplus", "hfs"))
                     Text("HFS+ needs kernel support. If mounting fails, use Extract (read-only copy).", style = MaterialTheme.typography.bodySmall, color = cs.primary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
