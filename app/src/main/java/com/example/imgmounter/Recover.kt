@@ -606,6 +606,30 @@ object Recover {
         }
     }
 
+    /** Like [carve], but only lists what is there, so that it can be looked through before anything is saved. */
+    fun find(
+        d: PDisk, start: Long, count: Long, cancel: () -> Boolean, progress: (Long, Long) -> Unit, hit: (Deleted) -> Unit
+    ) {
+        val begin = start * 512
+        val end = minOf(d.size, (start + count) * 512)
+        val scan = Window(d, begin, end)
+        val look = Window(d, begin, end)
+        var at = begin
+        var n = 0
+        var shown = begin
+        while (at < end && !cancel()) {
+            val h = scan.bytes(at, 32)
+            val f = if (h.size == 32) identify(look, at, h, cancel) else null
+            var step = 512L
+            if (f != null && f.length > 0 && at + f.length <= end) {
+                hit(Deleted("Found by content/${f.ext}/%06d.%s".format(++n, f.ext), f.length, listOf(at to f.length), null, false))
+                step = (f.length + 511) / 512 * 512
+            }
+            at += step
+            if (at - shown >= (8L shl 20)) { shown = at; progress(at - begin, end - begin) }
+        }
+    }
+
     /**
      * Reads every sector of [start, start+count) looking for the beginnings of known files and copies them to [dest].
      * Works on any file system, or none. Names are lost, and files stored in pieces come out incomplete.

@@ -37,6 +37,7 @@ fun FlashScreen() {
     var repair by remember { mutableStateOf(false) }
     var mac by remember { mutableStateOf(false) }
     var disks by remember { mutableStateOf(false) }
+    var rec by remember { mutableStateOf(false) }
     var wtgIndex by remember { mutableStateOf("1") }
     var wtgGb by remember { mutableStateOf("32") }
     var cluster by remember { mutableIntStateOf(0) }
@@ -114,19 +115,21 @@ fun FlashScreen() {
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FlashMenu(
             listOf(
-                FlashTool("Bootable ISO (UEFI)", Ic.Disc, !disks && !mac && !repair && !efi && !dmg && !ventoy && !wtg) { disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = false; wtg = false },
-                FlashTool("Windows To Go", Ic.Apps, !disks && !mac && !repair && !efi && !dmg && !ventoy && wtg) { disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = false; wtg = true },
-                FlashTool("Ventoy", Ic.Usb, !disks && !mac && !repair && !efi && !dmg && ventoy) { disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = true },
-                FlashTool("EFI / OpenCore", Ic.Flash, !disks && !mac && !repair && efi) { disks = false; mac = false; repair = false; dmg = false; efi = true },
-                FlashTool("DMG → IMG", Ic.Copy, !disks && !mac && !repair && dmg) { disks = false; mac = false; repair = false; dmg = true; efi = false; ventoy = false },
-                FlashTool("Check & repair", Ic.Check, !disks && !mac && repair) { disks = false; mac = false; repair = true },
-                FlashTool("macOS installer", Ic.Laptop, !disks && mac) { disks = false; mac = true },
-                FlashTool("Partitions & recovery", Ic.Archive, disks) { disks = true }
+                FlashTool("Bootable ISO (UEFI)", Ic.Disc, !rec && !disks && !mac && !repair && !efi && !dmg && !ventoy && !wtg) { rec = false; disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = false; wtg = false },
+                FlashTool("Windows To Go", Ic.Apps, !rec && !disks && !mac && !repair && !efi && !dmg && !ventoy && wtg) { rec = false; disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = false; wtg = true },
+                FlashTool("Ventoy", Ic.Usb, !rec && !disks && !mac && !repair && !efi && !dmg && ventoy) { rec = false; disks = false; mac = false; repair = false; dmg = false; efi = false; ventoy = true },
+                FlashTool("EFI / OpenCore", Ic.Flash, !rec && !disks && !mac && !repair && efi) { rec = false; disks = false; mac = false; repair = false; dmg = false; efi = true },
+                FlashTool("DMG → IMG", Ic.Copy, !rec && !disks && !mac && !repair && dmg) { rec = false; disks = false; mac = false; repair = false; dmg = true; efi = false; ventoy = false },
+                FlashTool("Check & repair", Ic.Check, !rec && !disks && !mac && repair) { rec = false; disks = false; mac = false; repair = true },
+                FlashTool("macOS installer", Ic.Laptop, !rec && !disks && mac) { rec = false; disks = false; mac = true },
+                FlashTool("Partitions & recovery", Ic.Archive, !rec && disks) { rec = false; disks = true },
+                FlashTool("Data recovery", Ic.Search, rec) { rec = true }
             )
         )
         // Bootable ISO uses the controls below; every other mode has its own card.
         DownloadsCard()
-        val section = when { disks -> "disks"; mac -> "mac"; repair -> "repair"; dmg -> "dmg"; efi -> "efi"; ventoy -> "ventoy"; wtg -> "wtg"; else -> "iso" }
+        val section = when { rec -> "rec"; disks -> "disks"; mac -> "mac"; repair -> "repair"; dmg -> "dmg"; efi -> "efi"; ventoy -> "ventoy"; wtg -> "wtg"; else -> "iso" }
+        Kept(section == "rec") { DataRecoveryCard() }
         Kept(section == "disks") { PartitionCard() }
         Kept(section == "mac") { MacSetupCard() }
         Kept(section == "repair") { CheckDiskCard() }
