@@ -227,29 +227,7 @@ WRAP
       --disable-shared --enable-static --disable-uuidd --disable-defrag --disable-fsck \
       CPPFLAGS="-I$PREFIX/include/fuse3" LDFLAGS="-static -L$PREFIX/lib" LIBS="-llog" \
     && make -j"$JOBS" CC="$WORK/e2-cc" && make -C misc fuse2fs CC="$WORK/e2-cc" ) >"$WORK/fuse2fs.log" 2>&1 || return 1
-  check_flags "$WORK/e2fsprogs/build/misc/fuse2fs" "-o" && install_lib "$WORK/e2fsprogs/build/misc/fuse2fs" libfuse2fs.so || return 1
-  # The partition tool needs these to resize ext2/3/4; Android often has no resize2fs.
-  local t
-  for t in e2fsck/e2fsck resize/resize2fs; do
-    [ -x "$WORK/e2fsprogs/build/$t" ] && install_lib "$WORK/e2fsprogs/build/$t" "lib${t##*/}.so" ||
-      echo "::warning::${t##*/} was not built; see fuse2fs.log"
-  done
-}
-
-# --- fsresize: shrinks HFS+ and resizes FAT, with GNU libparted. Uses libuuid from the e2fsprogs build above.
-build_fsresize() {
-  local p="$WORK/parted" e="$WORK/e2fsprogs"
-  [ -f "$e/build/lib/uuid/libuuid.a" ] || return 1
-  rm -rf "$p"; mkdir -p "$p"
-  write_mnt_compat
-  ( cd "$p" && curl -fsSL --retry 3 https://ftp.gnu.org/gnu/parted/parted-3.6.tar.xz | tar -xJ --strip-components=1 \
-    && ./configure --host="$TRIPLE" --disable-shared --enable-static --without-readline --disable-device-mapper --disable-nls \
-         CPPFLAGS="-D_GNU_SOURCE=1 -include $WORK/mnt_compat.h -I$e/lib -I$e/build/lib" LDFLAGS="-L$e/build/lib/uuid" \
-    && make -j"$JOBS" -C lib && make -j"$JOBS" -C libparted \
-    && "$CC" $CFLAGS -D_FILE_OFFSET_BITS=64 -static -I"$p/include" -I"$p/lib" "$ROOT/native/fsresize.c" \
-         "$p/libparted/fs/.libs/libparted-fs-resize.a" "$p/libparted/.libs/libparted.a" "$e/build/lib/uuid/libuuid.a" -o fsresize \
-  ) >"$WORK/fsresize.log" 2>&1 || return 1
-  check_flags "$p/fsresize" "fsresize" && install_lib "$p/fsresize" libfsresize.so
+  check_flags "$WORK/e2fsprogs/build/misc/fuse2fs" "-o" && install_lib "$WORK/e2fsprogs/build/misc/fuse2fs" libfuse2fs.so
 }
 
 # --- exFAT (relan/exfat, FUSE): flags checked: -o ro
@@ -447,7 +425,7 @@ build_lklfuse() {
   check_flags "$WORK/lklfuse" "lklfuse" && install_lib "$WORK/lklfuse" liblklfuse.so
 }
 
-for d in build_lklfuse build_hfsedit build_imgview build_ntfs3g build_mkntfs build_fuse2fs build_fsresize build_exfat build_hfsfuse build_apfsfuse build_udffuse build_mkapfs; do
+for d in build_lklfuse build_hfsedit build_imgview build_ntfs3g build_mkntfs build_fuse2fs build_exfat build_hfsfuse build_apfsfuse build_udffuse build_mkapfs; do
   $d || echo "::warning::$d failed (see $WORK/*.log); skipped"
 done
 # --- direct Windows install: our BCD writer, and wimlib linked against the libntfs-3g that mkntfs built

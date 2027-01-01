@@ -16,7 +16,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
@@ -141,76 +141,116 @@ private suspend fun space(mp: String): Pair<Long, Long>? {
     return (t[p - 2].toLongOrNull() ?: return null) * 1024 to (t[p - 1].toLongOrNull() ?: return null) * 1024
 }
 
+/**
+ * One drive or image: its volumes side by side, and the details and buttons of the selected one.
+ * [parts] is null while the partition table is being read. [tag] names the mount folder of a volume.
+ */
 @Composable
-private fun MountCard(m: Mount, onOpen: (String) -> Unit, onUnmount: (Mount) -> Unit) {
+private fun DiskCard(
+    title: String, source: String, parts: List<Part>?, mounts: List<Mount>, whole: String, tag: (Int, Part) -> String,
+    prepare: suspend () -> Unit, onOpen: (String) -> Unit, onJob: (suspend () -> String) -> Unit, onUnmount: (Mount) -> Unit
+) {
     val cs = MaterialTheme.colorScheme
-    val use by produceState<Pair<Long, Long>?>(null, m.mp) { value = space(m.mp) }
+    var picked by remember(source) { mutableStateOf<Long?>(null) }
+    var ro by remember(source) { mutableStateOf(!Prefs.writable) }
     Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Surface(color = cs.primaryContainer, contentColor = cs.onPrimaryContainer, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(m.mp.substringAfterLast('/'), style = MaterialTheme.typography.titleMedium)
-                    Text("${m.fs.uppercase()} · ${m.file.substringAfterLast('/')}", style = MaterialTheme.typography.bodySmall)
-                    use?.let { (used, free) ->
-                        val all = (used + free).coerceAtLeast(1)
-                        LinearProgressIndicator(progress = { used.toFloat() / all }, modifier = Modifier.fillMaxWidth())
-                        Text("${human(used)} used · ${human(free)} free of ${human(all)}")
-                    }
-                }
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            if (parts == null) return@Column Text("Reading partition table…")
+            // A mount that matches no table entry (a whole ISO, say) still needs a tile of its own.
+            val extra = mounts.filter { m -> parts.none { it.offset == m.offset } }
+                .map { Part(if (it.offset == 0L) whole else it.mp.substringAfterLast('/'), it.offset, 0L, it.fs) }
+            val all = (parts + extra).map { p ->
+                val m = mounts.firstOrNull { it.offset == p.offset }
+                if (m != null && p.fs == "unknown") p.copy(fs = m.fs) else p
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                TextButton({ onUnmount(m) }) { Text("Unmount") }
-                FilledTonalButton({ onOpen(m.mp) }) { Text("Open files") }
+            // Until a tile is tapped, the mounted volume is the one shown.
+            val sel = all.indexOfFirst { it.offset == picked }.takeIf { it >= 0 }
+                ?: all.indexOfFirst { p -> mounts.any { it.offset == p.offset } }.coerceAtLeast(0)
+            VolumeBar(all, sel) { picked = all[it].offset }
+            val p = all.getOrNull(sel) ?: return@Column
+            val mounted = mounts.filter { it.offset == p.offset }
+            DetailRow("Name", p.label)
+            if (p.size > 0) DetailRow("Size", human(p.size))
+            DetailRow("File system", if (p.fs == "unknown") "Not recognised" else p.fs.uppercase())
+            DetailRow("Starts at", human(p.offset))
+            if (p.fs == "hfsplus") JournalButton(source, p)
+            if (mounted.isEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) { Text("Read-only", Modifier.weight(1f)); Switch(ro, { ro = it }) }
+                FilledTonalButton({
+                    onJob {
+                        prepare()
+                        val fs = p.fs.takeIf { it != "unknown" } ?: "auto"
+                        // No length for the whole of it: that runs to the end, and lets the main volume be found.
+                        mountImage(source, p.offset, tag(sel, p), ro, fs, true, if (p.label == whole) 0L else p.size).second
+                    }
+                }) { Text("Mount") }
+            } else mounted.forEach { m ->
+                val use by produceState<Pair<Long, Long>?>(null, m) { value = space(m.mp) }
+                Text("Mounted at ${disp(m.mp)} (${m.fs.uppercase()})", style = MaterialTheme.typography.bodySmall)
+                use?.let { (used, free) ->
+                    val total = (used + free).coerceAtLeast(1)
+                    LinearProgressIndicator(progress = { used.toFloat() / total }, modifier = Modifier.fillMaxWidth())
+                    Text("${human(used)} used · ${human(free)} free of ${human(total)}")
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    TextButton({ onUnmount(m) }) { Text("Unmount") }
+                    FilledTonalButton({ onOpen(m.mp) }) { Text("Open files") }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun UsbCard(usb: UsbBlock, mounts: List<Mount>, onJob: (suspend () -> String) -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    val dev = "/dev/block/${usb.name}"
+private fun UsbCard(usb: UsbBlock, mounts: List<Mount>, onOpen: (String) -> Unit, onJob: (suspend () -> String) -> Unit, onUnmount: (Mount) -> Unit) {
+    val dev = usb.path
     val parts by produceState<List<Part>?>(null, usb) {
         val found = parsePartitions(dev)
         value = found.ifEmpty { listOf(Part("Whole drive", 0L, usb.sectors * 512, detectFs(dev, 0L))) }
     }
-    var sel by remember(usb) { mutableIntStateOf(0) }
-    var ro by remember(usb) { mutableStateOf(!Prefs.writable) }
-    Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("USB · ${usb.model}", style = MaterialTheme.typography.titleMedium)
-            val ps = parts ?: return@Column Text("Reading partition table…")
-            VolumeBar(ps, sel) { sel = it }
-            val p = ps.getOrNull(sel) ?: return@Column
-            DetailRow("Name", p.label)
-            DetailRow("Size", human(p.size))
-            DetailRow("File system", if (p.fs == "unknown") "Not recognised" else p.fs.uppercase())
-            DetailRow("Starts at", human(p.offset))
-            if (p.fs == "hfsplus") JournalButton(dev, p)
-            Row(verticalAlignment = Alignment.CenterVertically) { Text("Read-only", Modifier.weight(1f)); Switch(ro, { ro = it }) }
-            FilledTonalButton({
-                onJob {
-                    // Android's own mount of the same drive must go first: two writers would corrupt it.
-                    Root.run(ns(("for f in /sys/block/${usb.name}/dev /sys/block/${usb.name}/${usb.name}*/dev; do " +
-                        "m=@(cat @f 2>/dev/null) && sm unmount public:@{m%:*},@{m#*:} 2>/dev/null; done; sync").replace("@", "$")))
-                    val fs = p.fs.takeIf { it != "unknown" } ?: "auto"
-                    mountImage(dev, p.offset, "p${sel + 1}", ro, fs, true, p.size).second
-                }
-            }, enabled = mounts.none { it.file == dev && it.mp.endsWith("p${sel + 1}") }) { Text("Mount") }
+    DiskCard("USB · ${usb.model}", dev, parts, mounts.filter { it.file == dev }, "Whole drive", { i, _ -> "p${i + 1}" }, {
+        // Android's own mount of the same drive must go first: two writers would corrupt it.
+        Root.run(ns(("for f in /sys/block/${usb.name}/dev /sys/block/${usb.name}/${usb.name}*/dev; do " +
+            "m=@(cat @f 2>/dev/null) && sm unmount public:@{m%:*},@{m#*:} 2>/dev/null; done; sync").replace("@", "$")))
+    }, onOpen, onJob, onUnmount)
+}
+
+@Composable
+private fun ImageCard(file: String, mounts: List<Mount>, onOpen: (String) -> Unit, onJob: (suspend () -> String) -> Unit, onUnmount: (Mount) -> Unit) {
+    val parts by produceState<List<Part>?>(null, file) {
+        val found = parsePartitions(file)
+        value = found.ifEmpty {
+            val size = Root.run(ns("stat -L -c %s ${q(file)}")).second.trim().toLongOrNull() ?: 0L
+            listOf(Part("Whole image", 0L, size, detectFs(file, 0L)))
         }
     }
+    DiskCard(
+        "Image · ${file.substringAfterLast('/')}", file, parts, mounts, "Whole image",
+        { i, p -> if (p.label == "Whole image") "" else "_p${i + 1}" }, {}, onOpen, onJob, onUnmount
+    )
 }
 
 @Composable
 fun MountedList(mounts: List<Mount>, onOpen: (String) -> Unit, onJob: (suspend () -> String) -> Unit, onUnmount: (Mount) -> Unit) {
+    var drives by remember { mutableStateOf<List<UsbBlock>>(emptyList()) }
     var tick by remember { mutableIntStateOf(0) }
-    val drives = rememberUsbBlocks(true, tick) // rescans by itself when a drive is plugged in or removed
+    LaunchedEffect(tick, mounts) { drives = usbBlocks() }
     LazyColumn(contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        itemsIndexed(mounts) { _, m -> MountCard(m, onOpen, onUnmount) }
-        itemsIndexed(drives) { _, d -> UsbCard(d, mounts, onJob) }
+        // Volumes of one image share a card. A mount with no known backing file gets a card to itself.
+        val images = mounts.filter { m -> drives.none { it.path == m.file } }.groupBy { it.file.ifEmpty { it.mp } }.toList()
+        items(images, key = { it.first }) { (key, own) ->
+            if (own.first().file.isEmpty()) {
+                val m = own.first()
+                DiskCard(
+                    "Image · ${m.mp.substringAfterLast('/')}", key, listOf(Part("Whole image", m.offset, 0L, m.fs)), own,
+                    "Whole image", { _, _ -> "" }, {}, onOpen, onJob, onUnmount
+                )
+            } else ImageCard(key, own, onOpen, onJob, onUnmount)
+        }
+        items(drives, key = { it.name }) { UsbCard(it, mounts, onOpen, onJob, onUnmount) }
         item {
             if (mounts.isEmpty() && drives.isEmpty()) Text("Nothing mounted and no USB drive found", Modifier.padding(16.dp))
-            if (drives.isEmpty()) UsbHint()
             OutlinedButton({ tick++ }) { Text("Look for USB drives") }
         }
     }

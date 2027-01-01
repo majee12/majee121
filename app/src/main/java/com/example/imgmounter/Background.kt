@@ -106,9 +106,12 @@ class KeepAliveService : Service() {
     private fun build(): Notification {
         val busy = Background.active.get() > 0
         val flashing = FlashState.running.value
-        val title = if (!busy) "IMG Mounter" else if (flashing) "Writing drive" else Operation.title.ifEmpty { "Working…" }
-        val text = if (!busy) "Ready in the background" else if (flashing) FlashState.phase.value else Operation.label
-        val fraction = if (flashing) FlashState.frac.floatValue else Operation.fraction
+        // A background download has no Operation of its own, so the notification reads it directly.
+        val download = if (flashing || Operation.title.isNotEmpty()) null
+            else Downloads.floating().firstOrNull { it.state == DlState.RUNNING }
+        val title = if (!busy) "IMG Mounter" else if (flashing) "Writing drive" else download?.title ?: Operation.title.ifEmpty { "Working…" }
+        val text = if (!busy) "Ready in the background" else if (flashing) FlashState.phase.value else download?.info ?: Operation.label
+        val fraction = if (flashing) FlashState.frac.floatValue else download?.fraction ?: Operation.fraction
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE

@@ -29,6 +29,8 @@ class DlTask(val url: String, val dest: File, val title: String, val size: Long,
     var state by mutableStateOf(DlState.RUNNING)
     var fraction by mutableFloatStateOf(-1f)
     var info by mutableStateOf("")
+    /** Set once the transfer runs in this session, so downloads only restored from last time don't float. */
+    var started by mutableStateOf(false)
     @Volatile var process: Process? = null
     var active = false
     @Volatile var interrupted = false
@@ -52,6 +54,10 @@ object Downloads {
             }
         } catch (_: Exception) { } // nothing saved yet
     }
+
+    /** What the floating bar follows: background downloads, such as macOS installers. The biggest running one leads. */
+    fun floating(): List<DlTask> = tasks.filter { it.keep && it.started }
+        .sortedWith(compareBy<DlTask> { it.state != DlState.RUNNING }.thenByDescending { it.size })
 
     private fun store() = File(ctx.filesDir, "downloads.json")
 
@@ -88,7 +94,7 @@ object Downloads {
     }
 
     private fun start(t: DlTask) {
-        t.state = DlState.RUNNING
+        t.state = DlState.RUNNING; t.started = true
         Background.scope.launch {
             Background.working(ctx) { withContext(Dispatchers.IO) { try { transfer(t, { false }) } catch (_: IOException) { } } }
         }

@@ -110,7 +110,8 @@ private fun clock(s: Long) = if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 
 
 @Composable
 fun FloatingTasks() {
-    if (Floating.tasks.isEmpty()) return
+    val downloads = Downloads.floating()
+    if (Floating.tasks.isEmpty() && downloads.isEmpty()) return
     val view = LocalView.current
     var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
     val busy = Floating.busy
@@ -124,6 +125,7 @@ fun FloatingTasks() {
             Modifier.align(Alignment.BottomEnd).safeDrawingPadding().padding(end = 12.dp, bottom = 96.dp),
             horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (downloads.isNotEmpty()) DownloadBubble(downloads)
             windows.forEach { w ->
                 val open = w.task.expanded && !w.task.done
                 // While the window is flying the bubble is laid out but unseen, to give the animation its target.
@@ -197,6 +199,27 @@ private fun rememberTaskWindow(t: FloatTask): TaskWindow {
         }
     }
     return w
+}
+
+/** The floating bar for background downloads. Drag to move, tap for Pause, Resume and Cancel. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DownloadBubble(downloads: List<DlTask>) {
+    var drag by remember { mutableStateOf(Offset.Zero) }
+    var open by remember { mutableStateOf(false) }
+    val t = downloads.first()
+    val more = if (downloads.size > 1) " (+${downloads.size - 1})" else ""
+    Surface(
+        onClick = { open = true },
+        color = androidx.compose.ui.graphics.Color.Transparent, shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.offset { IntOffset(drag.x.roundToInt(), drag.y.roundToInt()) }
+            .pointerInput(Unit) { detectDragGestures { change, amount -> change.consume(); drag += amount } }
+    ) { SignalBubble(t.title + more, t.info.ifEmpty { "Starting…" }, t.fraction, false) }
+    if (open) AlertDialog(
+        onDismissRequest = { open = false },
+        confirmButton = { TextButton({ open = false }) { Text("Close") } },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) { DownloadsCard(installers = true) } }
+    )
 }
 
 /** The minimized job: a small signal panel with what it is doing. Drag to move, tap to open. */

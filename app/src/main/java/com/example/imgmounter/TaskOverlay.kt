@@ -36,7 +36,7 @@ object TaskOverlay {
         app = ctx.applicationContext
         handler.removeCallbacks(tick)
         // Nothing to follow unless a job is running right now.
-        if (Floating.tasks.any { !it.done && it.live() != null }) tick.run()
+        if (Floating.tasks.any { !it.done && it.live() != null } || Downloads.floating().any { it.state == DlState.RUNNING }) tick.run()
     }
 
     /** Call when the app is back on screen. */
@@ -53,7 +53,12 @@ object TaskOverlay {
                 val running = Floating.tasks.filter { !it.done }.mapNotNull { t -> t.live()?.let { t to it } }
                 val w = window ?: add(ctx)?.also { window = it }
                 val first = running.firstOrNull()
-                if (first == null) w?.update("IMG Mounter", "Task ended. Tap to open", -1f, true)
+                val download = Downloads.floating().firstOrNull()
+                if (first == null && download != null) {
+                    val count = Downloads.floating().size
+                    val more = if (count > 1) " (+${count - 1})" else ""
+                    w?.update(download.title + more, download.info.ifEmpty { "Starting…" }, download.fraction, false)
+                } else if (first == null) w?.update("IMG Mounter", "Task ended. Tap to open", -1f, true)
                 else {
                     val (task, now) = first
                     val more = if (running.size > 1) " (+${running.size - 1})" else ""
