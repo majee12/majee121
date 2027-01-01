@@ -57,7 +57,7 @@ private suspend fun journalOff(file: String, offset: Long, length: Long): String
             val attr = num(head, 4, 4)
             if (attr and 0x2000L == 0L) return@use "Journaling is already off"
             if (attr and 0x100L == 0L || attr and 0x800L != 0L)
-                throw IOException("The volume was not ejected cleanly. Run First Aid on a Mac first")
+                throw IOException("The volume was not ejected cleanly. Tap Repair under First Aid, then try again")
             val block = num(head, 40, 4)
             val info = d.read(offset + num(head, 12, 4) * block, 512)
             if (num(info, 0, 4) and 1L == 0L) throw IOException("The journal is on another device")
@@ -79,8 +79,50 @@ private suspend fun journalOff(file: String, offset: Long, length: Long): String
     } catch (e: Exception) { "Failed: ${e.message}" }
 }
 
+/** Apple's HFS+ checker (fsck_hfs) on one partition of [file], which must not be in use. */
+private suspend fun firstAid(file: String, part: Part, lib: String, repair: Boolean): String = try {
+    if (listOf("libmuslld.so", "libfsckhfs.so").any { !java.io.File(lib, it).exists() })
+        throw IOException("This build doesn't include fsck_hfs. Check fsckhfs.log of the driver build")
+    if (listMounts().any { it.file == file }) throw IOException("Unmount every volume of this image or drive first")
+    val path = realPath(file)
+    val (shared, _) = Root.run("grep -qxF ${q(path)} /config/usb_gadget/*/functions/mass_storage*/lun*/file 2>/dev/null")
+    if (shared == 0) throw IOException("Stop sharing this image over USB first")
+    val start = part.offset / 512
+    val count = part.size / 512
+    if (repair) FsTools.repair(path, start, count, "hfsplus", lib) else FsTools.check(path, start, count, "hfsplus", lib)
+} catch (e: IOException) { "Failed: ${e.message}" }
+
+@Composable
+private fun FirstAid(file: String, part: Part) {
+    val ctx = LocalContext.current
+    var busy by remember(file, part) { mutableStateOf(false) }
+    var armed by remember(file, part) { mutableStateOf(false) }
+    var report by remember(file, part) { mutableStateOf("") }
+    val lib = ctx.applicationInfo.nativeLibraryDir
+    // Runs outside the window's scope, so closing the window doesn't cut a repair off halfway.
+    fun start(repair: Boolean) {
+        busy = true; armed = false; report = ""
+        Background.scope.launch {
+            try { report = Background.working(ctx) { firstAid(file, part, lib, repair) } } finally { busy = false }
+        }
+    }
+    Text("First Aid", style = MaterialTheme.typography.titleSmall)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton({ start(false) }, enabled = !busy) { Text("Check") }
+        OutlinedButton({ if (armed) { start(true) } else { armed = true } }, enabled = !busy) {
+            Text(if (armed) "Backed up? Tap again" else "Repair")
+        }
+    }
+    if (busy) {
+        Text("Working… a large volume can take several minutes.", style = MaterialTheme.typography.bodySmall)
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
+    if (report.isNotEmpty()) SelectionContainer { Text(report, style = MaterialTheme.typography.bodySmall) }
+}
+
 @Composable
 fun JournalButton(file: String, part: Part) {
+    FirstAid(file, part)
     var armed by remember(file, part) { mutableStateOf(false) }
     var note by remember(file, part) { mutableStateOf("") }
     val scope = rememberCoroutineScope()

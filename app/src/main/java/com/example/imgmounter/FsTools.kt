@@ -40,7 +40,7 @@ object FsTools {
     private suspend fun exec(name: String, args: String, dev: String): Pair<Int, String> {
         val (code, out) = Root.run("command -v ${q(name)} >/dev/null 2>&1 || { echo NOTOOL; exit 127; }; ${q(name)} $args ${q(dev)} 2>&1")
         if ("NOTOOL" in out) throw IOException("This phone has no ${name.substringAfterLast('/')}")
-        return code to out.trim().lines().takeLast(8).joinToString("\n")
+        return code to out.trim().lines().takeLast(80).joinToString("\n")
     }
 
     suspend fun check(path: String, start: Long, count: Long, fs: String, lib: String): String =
