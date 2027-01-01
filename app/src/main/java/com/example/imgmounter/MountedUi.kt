@@ -47,7 +47,7 @@ import java.io.IOException
 /** Same effect as "diskutil disableJournal": clears one flag, and only when the journal is provably empty. */
 private suspend fun journalOff(file: String, offset: Long, length: Long): String = withContext(Dispatchers.IO) {
     try {
-        if (listMounts().any { it.file == file }) throw IOException("Unmount every volume of this image or drive first")
+        if (listMounts().any { it.file == realPath(file) }) throw IOException("Unmount every volume of this image or drive first")
         fun num(b: ByteArray, at: Int, n: Int, little: Boolean = false): Long =
             (0 until n).fold(0L) { v, i -> (v shl 8) or (b[at + if (little) n - 1 - i else i].toLong() and 255) }
         RootDisk(file).use { d ->
@@ -83,7 +83,7 @@ private suspend fun journalOff(file: String, offset: Long, length: Long): String
 private suspend fun firstAid(file: String, part: Part, lib: String, repair: Boolean): String = try {
     if (listOf("libmuslld.so", "libfsckhfs.so").any { !java.io.File(lib, it).exists() })
         throw IOException("This build doesn't include fsck_hfs. Check fsckhfs.log of the driver build")
-    if (listMounts().any { it.file == file }) throw IOException("Unmount every volume of this image or drive first")
+    if (listMounts().any { it.file == realPath(file) }) throw IOException("Unmount every volume of this image or drive first")
     val path = realPath(file)
     val (shared, _) = Root.run("grep -qxF ${q(path)} /config/usb_gadget/*/functions/mass_storage*/lun*/file 2>/dev/null")
     if (shared == 0) throw IOException("Stop sharing this image over USB first")

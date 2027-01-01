@@ -226,7 +226,11 @@ private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Bool
         val bin = "${Drivers.nativeDir}/${d.libName}"
         val lkl = d.libName == "liblklfuse.so"
         // The APFS code may quietly open a volume read-only (encryption, unsupported features). Find out.
-        val probe = if (d.fs != "apfs-rw") "" else
+        // The read-only HFS+ driver used although writing was asked for: pass on why. LAST ends with the writer's error.
+        val fallback = if (ro || journaled || d.fs != "hfsplus") "" else if (writer.isEmpty())
+            "NOTE='. Opened for READING ONLY: this build has no HFS+ writing driver (lklfuse)'"
+            else "NOTE=\". Opened for READING ONLY because writing failed: @{LAST##*; }\""
+        val probe = if (d.fs != "apfs-rw") fallback else
             "if ! touch ${q("$mp/.imgm_probe")} 2>/dev/null; then NOTE='. This volume only opened for reading (encrypted or an unsupported APFS feature)'; fi; rm -f ${q("$mp/.imgm_probe")}"
         """
         ${if (lkl) "setsid " else ""}${q(bin)} ${if (lkl) "-f " else ""}${d.args(ro)} ${if (visible) d.shared else ""} "@SRC" ${q(mp)} >/data/local/tmp/imgmounter.err 2>&1 ${if (lkl) "</dev/null & W=@!" else ""}
@@ -270,6 +274,11 @@ private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Bool
     // Written with '@' for shell '$' so Kotlin doesn't read them as templates. Plain double quotes inside raw strings.
     val script = """
         DEV=@(losetup -f 2>/dev/null)
+        # Mounting over an existing mount would report the old one, still read-only, as a success.
+        if grep -F {{SPACED}} /proc/mounts | grep -qE '^/dev/block/loop| fuse'; then
+          echo "Already mounted at {{SHOW}}. Unmount it in the Mounted tab first, then mount again."
+          exit 1
+        fi
         LOOPED=0
         if [ -n "@DEV" ]; then
           losetup {{RO}} {{OFF}} @DEV {{F}} 2>/dev/null && LOOPED=1
@@ -301,12 +310,13 @@ private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Bool
     """.trimIndent().replace("@", "$")
         .replace("{{RO}}", if (ro) "-r" else "").replace("{{OFF}}", if (offset > 0) "-o $offset" else "")
         .replace("{{OPT}}", if (ro) "ro" else "rw").replace("{{F}}", q(real))
-        .replace("{{MP}}", q(mp)).replace("{{ROOT}}", q(root)).replace("{{TYPES}}", types).replace("{{SHOW}}", disp(mp)).replace("{{BINDS}}", binds)
+        .replace("{{SPACED}}", q(" $mp ")).replace("{{MP}}", q(mp)).replace("{{ROOT}}", q(root)).replace("{{TYPES}}", types).replace("{{SHOW}}", disp(mp)).replace("{{BINDS}}", binds)
         .replace("{{USERSPACE}}", userspace).replace("{{UMASK}}", if (visible) ",umask=0000" else "")
     val (c, o) = Root.run(ns(script))
     var message = o.lines().lastOrNull().orEmpty()
     if (c == 0 && !ro && isJournaledHfs(real, offset)) message += ". This volume is journaled, so it opened for reading only. " +
         "To write to it, turn journaling off on a Mac: diskutil disableJournal /Volumes/NAME"
+    mountsChanged.intValue++
     return (c == 0) to message
 }
 
@@ -316,6 +326,9 @@ private suspend fun isJournaledHfs(file: String, offset: Long): Boolean {
     val header = readBytes(file, offset + 1024, 8)
     return header.size >= 8 && header[6].toInt() and 0x20 != 0
 }
+
+/** Goes up after every mount or unmount, from any screen, so the Mounted list is read again. */
+val mountsChanged = androidx.compose.runtime.mutableIntStateOf(0)
 
 suspend fun unmountImage(m: Mount): String {
     val nm = m.mp.substringAfterLast('/')
@@ -328,6 +341,7 @@ suspend fun unmountImage(m: Mount): String {
         "i=\$((i+1)); [ \$i -gt 120 ] && { echo 'Still writing to the volume. Wait before unplugging it'; exit 1; }; sleep 0.5; done; " +
         "sync; echo done"
     val (_, o) = Root.run(ns(s))
+    mountsChanged.intValue++
     return if (o.endsWith("done")) "Unmounted ${disp(m.mp)}" else o
 }
 

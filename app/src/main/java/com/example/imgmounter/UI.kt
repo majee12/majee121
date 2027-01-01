@@ -182,7 +182,7 @@ fun App(resumeTick: Int = 0) {
         if (prog.title.isNotEmpty()) Outcome.message = msg
         scope.launch { refresh(); if (prog.title.isEmpty()) snack.showSnackbar(Outcome.mark(msg)) }
     }
-    LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(mountsChanged.intValue) { refresh() }
 
     // Swiping back never closes the app: it returns to Browse, then to the previous folder, and then stays put.
     // Declared before the screens, so their own back handling (such as clearing a selection) comes first.
