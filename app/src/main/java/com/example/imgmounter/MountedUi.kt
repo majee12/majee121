@@ -65,7 +65,7 @@ private suspend fun journalOff(file: String, offset: Long, length: Long): String
             val little = num(journal, 4, 4, true) == 0x12345678L
             if (num(journal, 0, 4, little) != 0x4A4E4C78L) throw IOException("The journal could not be read")
             if (num(journal, 8, 8, little) != num(journal, 16, 8, little))
-                throw IOException("The journal still holds unfinished writes. Eject the disk properly on a Mac first")
+                throw IOException("The journal still holds unfinished writes. Tap Repair under First Aid, which finishes them, then try again")
             // Primary header, then the spare copy 1024 bytes before the end of the volume.
             val end = minOf(length, num(head, 44, 4) * block)
             for (at in listOf(offset + 1024, offset + end - 1024)) {

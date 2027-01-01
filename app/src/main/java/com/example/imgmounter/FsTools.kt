@@ -1,6 +1,8 @@
 package com.example.imgmounter
 
 import java.io.IOException
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 
 /** Check, repair and grow, always through a loop device limited to exactly one partition. */
 object FsTools {
@@ -57,10 +59,16 @@ object FsTools {
 
     suspend fun repair(path: String, start: Long, count: Long, fs: String, lib: String): String {
         val t = tool(fs, lib)
-        val (code, out) = onPartition(path, start, count, false) { exec(t.name, t.repair, it) }
+        var replayed = 0
+        val (code, out) = onPartition(path, start, count, false) { dev ->
+            // Unfinished writes go in first: fsck_hfs on Linux can't do it, and reports the volume as corrupt.
+            if (fs == "hfsplus") replayed = withContext(Dispatchers.IO) { RootDisk(dev).use { replayHfsJournal(it) } }
+            exec(t.name, t.repair, dev)
+        }
         if (code !in t.fixedCodes) throw IOException("Repair did not finish (code $code)\n$out")
         // Never trust the repair's own exit code: look again, read-only.
-        return "Repair ran. Check afterwards:\n" + check(path, start, count, fs, lib)
+        val journal = if (replayed > 0) "Finished the unwritten changes in the journal.\n" else ""
+        return journal + "Repair ran. Check afterwards:\n" + check(path, start, count, fs, lib)
     }
 
     /**
