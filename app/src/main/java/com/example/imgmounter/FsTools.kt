@@ -18,7 +18,7 @@ object FsTools {
         "exfat" -> Tool("fsck.exfat", "-n", "-y", setOf(0, 1))
         "ntfs" -> Tool("$lib/libntfsfix.so", "-n", "", setOf(0))
         // Apple's own First Aid checker, started through the musl loader it was built for.
-        "hfsplus" -> Tool("$lib/libmuslld.so", "'$lib/libfsckhfs.so' -f -n", "'$lib/libfsckhfs.so' -f -y", setOf(0))
+        "hfsplus" -> Tool("$lib/libmuslld.so", "--library-path '$lib' '$lib/libfsckhfs.so' -f -n", "--library-path '$lib' '$lib/libfsckhfs.so' -f -y", setOf(0))
         "f2fs" -> Tool("fsck.f2fs", "--dry-run", "", setOf(0))
         else -> throw IOException("No checker for $fs")
     }

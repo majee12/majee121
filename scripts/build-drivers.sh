@@ -464,7 +464,7 @@ fetch_fsckhfs() {
   local arch=x86_64 base=https://dl-cdn.alpinelinux.org/alpine/v3.20 d="$WORK/alpine" repo pkg ver bin needed
   [ "$ABI" = arm64-v8a ] && arch=aarch64
   rm -rf "$d"; mkdir -p "$d/root"
-  for repo in main:musl community:hfsprogs; do
+  for repo in main:musl main:libcrypto3 community:hfsprogs; do
     pkg="${repo#*:}"; repo="${repo%:*}"
     curl -fsSL "$base/$repo/$arch/APKINDEX.tar.gz" | tar -xzO APKINDEX >"$d/index" || return 1
     ver="$(awk -v p="P:$pkg" '$0==p{f=1} f&&/^V:/{print substr($0,3); exit}' "$d/index")"
@@ -473,11 +473,15 @@ fetch_fsckhfs() {
     tar -xzf "$d/$pkg.apk" -C "$d/root" 2>/dev/null
     echo "fetched $pkg $ver"
   done
-  bin="$(find "$d/root" -type f \( -name 'fsck.hfsplus' -o -name 'fsck_hfs' \) | head -1)"
-  [ -n "$bin" ] || { echo "no fsck binary in the package"; return 1; }
-  needed="$("$BIN/llvm-readelf" -d "$bin" | grep NEEDED | grep -v libc.musl)"
+  bin="$(find "$d/root" -type f \( -name 'fsck.hfs' -o -name 'fsck.hfsplus' -o -name 'fsck_hfs' \) | head -1)"
+  [ -n "$bin" ] || { echo "no fsck binary in the package:"; find "$d/root" -name '*fsck*'; return 1; }
+  needed="$("$BIN/llvm-readelf" -d "$bin" | grep NEEDED | grep -v -e libc.musl -e 'libcrypto.so.3')"
   [ -z "$needed" ] || { echo "fsck_hfs needs more libraries: $needed"; return 1; }
-  install_lib "$d/root/lib/ld-musl-$arch.so.1" libmuslld.so && install_lib "$bin" libfsckhfs.so
+  # Android only unpacks files named lib*.so, so libcrypto.so.3 is renamed, and fsck told the new (shorter) name.
+  local crypto; crypto="$(find "$d/root" -type f -name 'libcrypto.so.3' | head -1)"
+  [ -n "$crypto" ] || { echo "no libcrypto in the package"; return 1; }
+  python3 -c 'import sys; p=sys.argv[1]; b=open(p,"rb").read(); old=b"libcrypto.so.3\0"; assert old in b; open(p,"wb").write(b.replace(old, b"libhfscr.so".ljust(len(old), b"\0")))' "$bin" || return 1
+  install_lib "$crypto" libhfscr.so && install_lib "$d/root/lib/ld-musl-$arch.so.1" libmuslld.so && install_lib "$bin" libfsckhfs.so
 }
 fetch_fsckhfs >"$WORK/fsckhfs.log" 2>&1 || echo "::warning::fsck_hfs not bundled (see fsckhfs.log)"
 cat "$WORK/fsckhfs.log"
