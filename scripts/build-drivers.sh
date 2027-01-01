@@ -458,5 +458,29 @@ for d in build_mkbcd build_wimlib; do
   $d || echo "::warning::$d failed (see $WORK/*.log); skipped"
 done
 
+# --- fsck_hfs (Apple's HFS+ checker and repairer, APSL licence): Alpine's ready-built musl binary plus the musl loader
+# it needs, so nothing has to be compiled. The app runs it as: libmuslld.so libfsckhfs.so ...
+fetch_fsckhfs() {
+  local arch=x86_64 base=https://dl-cdn.alpinelinux.org/alpine/v3.20 d="$WORK/alpine" repo pkg ver bin needed
+  [ "$ABI" = arm64-v8a ] && arch=aarch64
+  rm -rf "$d"; mkdir -p "$d/root"
+  for repo in main:musl community:hfsprogs; do
+    pkg="${repo#*:}"; repo="${repo%:*}"
+    curl -fsSL "$base/$repo/$arch/APKINDEX.tar.gz" | tar -xzO APKINDEX >"$d/index" || return 1
+    ver="$(awk -v p="P:$pkg" '$0==p{f=1} f&&/^V:/{print substr($0,3); exit}' "$d/index")"
+    [ -n "$ver" ] || return 1
+    curl -fsSL "$base/$repo/$arch/$pkg-$ver.apk" -o "$d/$pkg.apk" || return 1
+    tar -xzf "$d/$pkg.apk" -C "$d/root" 2>/dev/null
+    echo "fetched $pkg $ver"
+  done
+  bin="$(find "$d/root" -type f \( -name 'fsck.hfsplus' -o -name 'fsck_hfs' \) | head -1)"
+  [ -n "$bin" ] || { echo "no fsck binary in the package"; return 1; }
+  needed="$("$BIN/llvm-readelf" -d "$bin" | grep NEEDED | grep -v libc.musl)"
+  [ -z "$needed" ] || { echo "fsck_hfs needs more libraries: $needed"; return 1; }
+  install_lib "$d/root/lib/ld-musl-$arch.so.1" libmuslld.so && install_lib "$bin" libfsckhfs.so
+}
+fetch_fsckhfs >"$WORK/fsckhfs.log" 2>&1 || echo "::warning::fsck_hfs not bundled (see fsckhfs.log)"
+cat "$WORK/fsckhfs.log"
+
 echo "bundled drivers for $ABI:"; ls -1 "$OUT" 2>/dev/null || true
 exit 0

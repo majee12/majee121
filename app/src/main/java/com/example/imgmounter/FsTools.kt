@@ -4,7 +4,7 @@ import java.io.IOException
 
 /** Check, repair and grow, always through a loop device limited to exactly one partition. */
 object FsTools {
-    private val CHECK = setOf("ext2", "ext3", "ext4", "fat32", "fat16", "exfat", "ntfs", "f2fs")
+    private val CHECK = setOf("ext2", "ext3", "ext4", "fat32", "fat16", "exfat", "ntfs", "f2fs", "hfsplus")
 
     fun canCheck(fs: String) = fs in CHECK
     fun canRepair(fs: String) = fs in CHECK && fs != "f2fs"
@@ -17,6 +17,8 @@ object FsTools {
         "fat32", "fat16" -> Tool("fsck_msdos", "-n", "-y", setOf(0))
         "exfat" -> Tool("fsck.exfat", "-n", "-y", setOf(0, 1))
         "ntfs" -> Tool("$lib/libntfsfix.so", "-n", "", setOf(0))
+        // Apple's own First Aid checker, started through the musl loader it was built for.
+        "hfsplus" -> Tool("$lib/libmuslld.so", "'$lib/libfsckhfs.so' -f -n", "'$lib/libfsckhfs.so' -f -y", setOf(0))
         "f2fs" -> Tool("fsck.f2fs", "--dry-run", "", setOf(0))
         else -> throw IOException("No checker for $fs")
     }
