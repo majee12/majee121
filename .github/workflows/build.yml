@@ -1,7 +1,18 @@
 name: Build APK
 on:
   push:
+    # Uploading an update zip changes no code yet, so it starts no build.
+    paths-ignore:
+      - '*update*.zip'
   workflow_dispatch:
+    inputs:
+      rebuild_drivers:
+        description: Rebuild the drivers even if they are cached
+        type: boolean
+        default: false
+  schedule:
+    # Every Monday at 03:17 UTC: rebuild the drivers from scratch and refresh the cache.
+    - cron: '17 3 * * 1'
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -11,6 +22,16 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      # The compiled drivers from an earlier run. Changing the build script or native sources starts a new cache.
+      # Restored even when rebuilding, so a driver that fails today keeps its last working copy.
+      - name: Restore cached drivers
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: app/src/main/jniLibs/arm64-v8a
+          key: drivers-v1-${{ hashFiles('scripts/build-drivers.sh', 'scripts/lkl/**', 'native/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            drivers-v1-${{ hashFiles('scripts/build-drivers.sh', 'scripts/lkl/**', 'native/**') }}-
       - name: Accept Android licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
       - name: Bundle 7-Zip (optional, for ISO unpacking and Extract)
@@ -51,15 +72,22 @@ jobs:
           if [ "$N" -eq 0 ]; then echo "::warning::exFAT UEFI driver could not be downloaded (exFAT flash target will be unavailable, NTFS still works)"; fi
           exit 0
       - name: Build bundled filesystem drivers (optional, FUSE fallbacks)
+        id: drivers
+        if: steps.cache.outputs.cache-matched-key == '' || github.event_name == 'schedule' || inputs.rebuild_drivers
         continue-on-error: true
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
         run: |
           sudo apt-get update -y
           sudo apt-get install -y meson ninja-build autoconf automake libtool pkg-config scons cmake gettext libgcrypt20-dev
-          for ABI in arm64-v8a x86_64; do
-            bash scripts/build-drivers.sh "$ABI" || echo "::warning::driver build for $ABI failed"
-          done
+          # Phones only. Add x86_64 here (and to the cache paths) to support emulators again.
+          bash scripts/build-drivers.sh arm64-v8a || echo "::warning::driver build for arm64-v8a failed"
+      - name: Save drivers to the cache
+        if: steps.drivers.outcome == 'success' && hashFiles('app/src/main/jniLibs/arm64-v8a/libwimlib.so') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: app/src/main/jniLibs/arm64-v8a
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Upload driver build logs
         if: always()
         uses: actions/upload-artifact@v5
