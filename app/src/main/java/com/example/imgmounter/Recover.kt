@@ -84,8 +84,25 @@ object Recover {
             "fat32", "fat16" -> Fat(d, base, boot, cancel).scan()
             "exfat" -> ExFatScan(d, base, boot, cancel).scan()
             "ntfs" -> NtfsScan(d, base, boot, cancel).scan(progress)
-            else -> throw IOException("Undelete works on FAT, exFAT and NTFS. For other file systems use Recover by file type.")
+            "ext2", "ext3", "ext4" -> ExtScan(d, base, cancel).scan(progress)
+            "hfsplus" -> HfsScan(d, base, cancel).scan(progress)
+            else -> throw IOException("Undelete works on FAT, exFAT, NTFS, ext3, ext4 and HFS+. For other file systems use a deep scan.")
         }
+    }
+
+    /**
+     * Files a format left behind in [count] sectors at [start]: NTFS file records anywhere on the volume, and on a
+     * FAT or exFAT volume the folders still lying in its clusters. Names come back; the present files are listed too
+     * on NTFS.
+     */
+    fun lost(d: PDisk, start: Long, count: Long, cancel: () -> Boolean, progress: (Long, Long) -> Unit): List<Deleted> {
+        val base = start * 512
+        val boot = d.read(base, 4096)
+        val out = ArrayList<Deleted>()
+        val fs = Parts.probe(boot)?.fs
+        if (fs == "fat32" || fs == "fat16" || fs == "exfat") out += LostFolders(d, base, boot, cancel).scan(progress)
+        if (!cancel()) out += NtfsScan(d, base, boot, cancel, minOf(count * 512, d.size - base)).scan(progress)
+        return out
     }
 
     private const val MAX_FILES = 200_000
@@ -273,12 +290,15 @@ object Recover {
         }
     }
 
-    private class NtfsScan(val d: PDisk, val base: Long, b: ByteArray, val cancel: () -> Boolean) {
-        val bps = Bin.le(b, 11, 2).toInt()
-        val spc = Bin.u8(b, 13).let { if (it > 128) 1 shl (256 - it) else it }
+    /** With [sweep] above 0, every record in that many bytes is read, not just the present file table. */
+    private class NtfsScan(val d: PDisk, val base: Long, b: ByteArray, val cancel: () -> Boolean, val sweep: Long = 0) {
+        // Without an NTFS boot sector (formatted as something else since) the usual sizes are assumed.
+        val ntfs = Bin.has(b, 3, "NTFS")
+        val bps = if (ntfs) Bin.le(b, 11, 2).toInt() else 512
+        val spc = if (ntfs) Bin.u8(b, 13).let { if (it > 128) 1 shl (256 - it) else it } else 8
         val cluster = (bps * spc).toLong()
         val mftStart = base + Bin.le(b, 48, 8) * cluster
-        val rec = Bin.u8(b, 64).let { if (it > 127) 1 shl (256 - it) else (it * cluster).toInt() }
+        val rec = if (ntfs) Bin.u8(b, 64).let { if (it > 127) 1 shl (256 - it) else (it * cluster).toInt() } else 1024
 
         private class Rec(val name: String, val parent: Long, val dir: Boolean, val live: Boolean)
 
@@ -330,11 +350,14 @@ object Recover {
 
         fun scan(progress: (Long, Long) -> Unit): List<Deleted> {
             if (rec !in 512..4096 || cluster <= 0 || bps < 512) throw IOException("The NTFS boot sector is not usable")
-            val zero = d.read(mftStart, rec)
-            if (!fix(zero)) throw IOException("The NTFS file table can't be read")
             var mft = emptyList<Pair<Long, Long>>()
             var size = 0L
-            attrs(zero) { t, o, len -> if (t == 0x80 && Bin.u8(zero, o + 8) != 0) { mft = runs(zero, o, len); size = Bin.le(zero, o + 48, 8) } }
+            if (sweep > 0) { mft = listOf(base to sweep / rec * rec); size = sweep / rec * rec }
+            else {
+                val zero = d.read(mftStart, rec)
+                if (!fix(zero)) throw IOException("The NTFS file table can't be read")
+                attrs(zero) { t, o, len -> if (t == 0x80 && Bin.u8(zero, o + 8) != 0) { mft = runs(zero, o, len); size = Bin.le(zero, o + 48, 8) } }
+            }
             if (mft.isEmpty()) throw IOException("The NTFS file table can't be read")
 
             val names = HashMap<Long, Rec>()
@@ -352,6 +375,7 @@ object Recover {
                     while (o + rec <= block.size) {
                         val r = block.copyOfRange(o, o + rec)
                         if (fix(r) && Bin.le(r, 32, 8) == 0L) {
+                            if (sweep > 0) id = Bin.le(r, 44, 4) // the record states its own number
                             val flags = Bin.le(r, 22, 2).toInt()
                             val live = flags and 1 != 0
                             var name = ""; var parent = 5L; var space = 9
@@ -379,7 +403,7 @@ object Recover {
                             if (name.isNotEmpty()) {
                                 val dir = flags and 2 != 0
                                 if (dir) names[id] = Rec(name, parent, true, live)
-                                else if (!live && bytes > 0 && hits.size < MAX_FILES) {
+                                else if ((!live || sweep > 0) && (sweep == 0L || id >= 24) && bytes > 0 && hits.size < MAX_FILES) {
                                     val ext = data
                                     if (inline != null || (ext != null && ext.sumOf { it.second } >= bytes)) {
                                         names[id] = Rec(name, parent, false, false)
@@ -469,8 +493,181 @@ object Recover {
                 val len = page * Bin.be(h, 28, 4)
                 if (page >= 512 && len > 0) Found(len, "db", "Databases") else null
             }
+            Bin.has(h, 0, "BM") && Bin.le(h, 6, 4) == 0L && Bin.le(h, 14, 4) in setOf(12L, 40L, 108L, 124L) -> {
+                val len = Bin.le(h, 2, 4)
+                if (len > 54 && Bin.le(h, 10, 4) < len) Found(len, "bmp", "Photos") else null
+            }
+            Bin.has(h, 0, "II*\u0000") -> tiff(w, at, false)
+            Bin.has(h, 0, "MM\u0000*") -> tiff(w, at, true)
+            Bin.be(h, 0, 4) == 0x1A45DFA3L -> matroska(w, at)
+            Bin.has(h, 0, "OggS") && Bin.u8(h, 4) == 0 && Bin.u8(h, 5) and 2 != 0 -> ogg(w, at, cancel)
+            Bin.has(h, 0, "ID3") && Bin.u8(h, 3) in 2..4 -> mp3(w, at, h, cancel)
+            Bin.be(h, 0, 8) == 0xD0CF11E0A1B11AE1uL.toLong() -> office(w, at, h)
+            Bin.has(h, 0, "{\\rtf1") -> rtf(w, at, cancel)
+            Bin.has(h, 0, "FLV\u0001") && Bin.be(h, 5, 4) == 9L -> flv(w, at, cancel)
             else -> null
         }
+    }
+
+    /** TIFF and the camera formats built on it: the file ends where the furthest thing it points to ends. */
+    private fun tiff(w: Window, at: Long, be: Boolean): Found? {
+        val sizes = intArrayOf(0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4)
+        var end = 8L
+        val seen = HashSet<Long>()
+        var dng = false
+        fun ifd(off: Long, depth: Int): Boolean {
+            if (off < 8 || depth > 4 || !seen.add(off) || seen.size > 64) return off == 0L
+            val n = w.u(at + off, 2, be)
+            if (n !in 1..512) return false
+            end = maxOf(end, off + 6 + 12 * n)
+            var offsets = emptyList<Long>(); var counts = emptyList<Long>()
+            for (i in 0 until n) {
+                val e = at + off + 2 + 12 * i
+                val tag = w.u(e, 2, be).toInt(); val type = w.u(e + 2, 2, be).toInt(); val num = w.u(e + 4, 4, be)
+                if (type !in 1..13 || num < 0 || num > (1L shl 26)) continue
+                val bytes = num * sizes[type]
+                val where = if (bytes <= 4) e + 8 else at + w.u(e + 8, 4, be).also { end = maxOf(end, it + bytes) }
+                fun values() = (0 until minOf(num, 4096L)).map { w.u(where + it * sizes[type], sizes[type], be) }
+                when (tag) {
+                    273, 324 -> offsets = values()
+                    279, 325 -> counts = values()
+                    513 -> offsets = values()
+                    514 -> counts = values()
+                    330, 34665 -> values().forEach { ifd(it, depth + 1) }
+                    50706 -> dng = true
+                }
+                if ((tag == 279 || tag == 325 || tag == 514) && offsets.size == counts.size)
+                    offsets.indices.forEach { end = maxOf(end, offsets[it] + counts[it]) }
+            }
+            end = maxOf(end, if (offsets.size == counts.size && offsets.isNotEmpty()) offsets.indices.maxOf { offsets[it] + counts[it] } else 0L)
+            val next = w.u(at + off + 2 + 12 * n, 4, be)
+            if (next > 0) ifd(next, depth + 1)
+            return true
+        }
+        if (!ifd(w.u(at + 4, 4, be), 0) || end < 64) return null
+        return Found(end, if (dng) "dng" else "tif", "Photos")
+    }
+
+    /** An EBML number: the count of leading zero bits gives its width. */
+    private fun vint(w: Window, at: Long): Pair<Long, Int>? {
+        val first = w.u(at, 1, true).toInt()
+        if (first <= 0) return null
+        val width = Integer.numberOfLeadingZeros(first) - 23
+        val raw = w.u(at, width, true)
+        return if (raw < 0) null else (raw and ((1L shl (7 * width)) - 1)) to width
+    }
+
+    private fun matroska(w: Window, at: Long): Found? {
+        val (head, hw) = vint(w, at + 4) ?: return null
+        if (head !in 1..4096) return null
+        val body = at + 4 + hw + head
+        if (w.u(body, 4, true) != 0x18538067L) return null
+        val (len, lw) = vint(w, body + 4) ?: return null
+        if (len == (1L shl (7 * lw)) - 1) return null // written live, so no length
+        val doc = String(w.bytes(at, (body - at).toInt()), Charsets.ISO_8859_1)
+        return Found(body + 4 + lw + len - at, if ("webm" in doc) "webm" else "mkv", "Video & audio")
+    }
+
+    private fun ogg(w: Window, at: Long, cancel: () -> Boolean): Found? {
+        var o = at
+        val open = HashSet<Long>()
+        var pages = 0
+        while (o - at < (1L shl 30) && !cancel()) {
+            val h = w.bytes(o, 27)
+            if (h.size < 27 || !Bin.has(h, 0, "OggS")) break
+            val segments = Bin.u8(h, 26)
+            val table = w.bytes(o + 27, segments)
+            if (table.size < segments) break
+            val stream = Bin.le(h, 14, 4)
+            if (Bin.u8(h, 5) and 2 != 0) open += stream
+            o += 27 + segments + table.sumOf { it.toInt() and 255 }
+            pages++
+            if (Bin.u8(h, 5) and 4 != 0) { open -= stream; if (open.isEmpty()) break }
+        }
+        return if (pages < 3) null else Found(o - at, "ogg", "Video & audio")
+    }
+
+    /** MP3 with an ID3 tag: the tag, then sound frames one after another. */
+    private fun mp3(w: Window, at: Long, h: ByteArray, cancel: () -> Boolean): Found? {
+        var o = at + 10 + ((Bin.u8(h, 6) and 127 shl 21) or (Bin.u8(h, 7) and 127 shl 14) or (Bin.u8(h, 8) and 127 shl 7) or (Bin.u8(h, 9) and 127))
+        val rates1 = intArrayOf(0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
+        val rates2 = intArrayOf(0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)
+        val freq = intArrayOf(44100, 48000, 32000)
+        var pad = 0
+        while (pad < 4096 && w.u(o, 1, true) == 0L) { o++; pad++ }
+        var frames = 0
+        while (o - at < (512L shl 20) && !cancel()) {
+            val f = w.bytes(o, 4)
+            if (f.size < 4 || Bin.u8(f, 0) != 0xFF || Bin.u8(f, 1) and 0xE0 != 0xE0) break
+            val version = Bin.u8(f, 1) shr 3 and 3 // 3 = MPEG1, 2 = MPEG2, 0 = MPEG2.5
+            val layer = Bin.u8(f, 1) shr 1 and 3
+            val bit = Bin.u8(f, 2) shr 4
+            val rate = Bin.u8(f, 2) shr 2 and 3
+            if (layer != 1 || version == 1 || bit == 0 || bit == 15 || rate == 3) break
+            val kbps = if (version == 3) rates1[bit] else rates2[bit]
+            val hz = freq[rate] / (if (version == 3) 1 else if (version == 2) 2 else 4)
+            o += (if (version == 3) 144 else 72) * kbps * 1000 / hz + (Bin.u8(f, 2) shr 1 and 1)
+            frames++
+        }
+        if (frames < 8) return null
+        if (Bin.has(w.bytes(o, 3), 0, "TAG")) o += 128
+        return Found(o - at, "mp3", "Video & audio")
+    }
+
+    /** Old Word, Excel and PowerPoint files: their own table says which of their sectors are used. */
+    private fun office(w: Window, at: Long, h: ByteArray): Found? {
+        val shift = Bin.le(h, 30, 2).toInt()
+        if (shift != 9 && shift != 12) return null
+        val size = 1L shl shift
+        val tables = Bin.le(w.bytes(at + 44, 4), 0, 4)
+        if (tables !in 1..109) return null // larger than about 7 MB with 512-byte sectors
+        var last = -1L
+        for (t in 0 until tables) {
+            val sector = w.u(at + 76 + 4 * t, 4, false)
+            val b = w.bytes(at + (sector + 1) * size, size.toInt())
+            if (b.size < size) return null
+            for (i in 0 until (size / 4).toInt()) if (Bin.le(b, 4 * i, 4) != 0xFFFFFFFFL) last = maxOf(last, t * (size / 4) + i)
+        }
+        if (last < 0) return null
+        val len = (last + 2) * size
+        val dir = w.u(at + 48, 4, false)
+        val names = String(w.bytes(at + (dir + 1) * size, size.toInt()), Charsets.UTF_16LE)
+        val ext = when { "WordDocument" in names -> "doc"; "Workbook" in names -> "xls"; "PowerPoint" in names -> "ppt"; else -> "doc" }
+        return Found(len, ext, "Documents")
+    }
+
+    private fun rtf(w: Window, at: Long, cancel: () -> Boolean): Found? {
+        var o = at
+        var depth = 0
+        var escaped = false
+        while (o - at < (32L shl 20) && !cancel()) {
+            val b = w.bytes(o, 1 shl 16)
+            if (b.isEmpty()) return null
+            for (i in b.indices) {
+                val c = b[i].toInt()
+                if (c == 0) return null
+                if (escaped) { escaped = false; continue }
+                if (c == '\\'.code) escaped = true
+                else if (c == '{'.code) depth++
+                else if (c == '}'.code && --depth == 0) return Found(o + i + 1 - at, "rtf", "Documents")
+            }
+            o += b.size
+        }
+        return null
+    }
+
+    private fun flv(w: Window, at: Long, cancel: () -> Boolean): Found? {
+        var o = at + 13
+        var tags = 0
+        while (o - at < (1L shl 32) && !cancel()) {
+            val h = w.bytes(o, 11)
+            if (h.size < 11 || Bin.u8(h, 0) !in setOf(8, 9, 18) || Bin.be(h, 8, 3) != 0L) break
+            val len = Bin.be(h, 1, 3)
+            if (w.u(o + 11 + len, 4, true) != len + 11) break
+            o += 15 + len
+            tags++
+        }
+        return if (tags < 2) null else Found(o - at, "flv", "Video & audio")
     }
 
     private fun jpeg(w: Window, at: Long, cancel: () -> Boolean): Found? {

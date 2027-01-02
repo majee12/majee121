@@ -178,7 +178,20 @@ fun DataRecoveryCard() {
         found = emptyList(); picked = emptySet(); page = 0
         val notes = StringBuilder()
         onDisk { d ->
-            if (mode != "deep") {
+            if (mode == "lost") {
+                // A format is looked for on each volume, or over the whole disk when it has no partitions left.
+                val volumes = if (chosen.start == 0L && targets.size > 1 && target == 0) targets.drop(1) else listOf(chosen)
+                for (v in volumes) {
+                    if (cancel()) break
+                    phase = "Looking for files from before: ${v.name}"
+                    try {
+                        for (f in Recover.lost(d, v.start, v.count, cancel) { a, b -> frac = a.toFloat() / b.coerceAtLeast(1) })
+                            all += if (volumes.size > 1) Deleted("${v.name}/${f.path}", f.size, f.extents, f.inline, f.overwritten) else f
+                    } catch (e: IOException) { if (!cancel()) notes.append("\n${v.name}: ${e.message}") }
+                    publish(true)
+                }
+            }
+            if (mode == "all" || mode == "quick") {
                 // The file system's own records: names and folders survive.
                 val volumes = if (chosen.start == 0L && targets.size > 1 && target == 0) targets.drop(1) else listOf(chosen)
                 for (v in volumes) {
@@ -193,7 +206,7 @@ fun DataRecoveryCard() {
                     publish(true)
                 }
             }
-            if (mode != "quick" && !cancel()) {
+            if ((mode == "all" || mode == "deep") && !cancel()) {
                 frac = 0f
                 Recover.find(d, chosen.start, chosen.count, cancel, { a, b ->
                     frac = a.toFloat() / b.coerceAtLeast(1); phase = "Deep scan: ${all.size} files found"; publish()
@@ -241,9 +254,10 @@ fun DataRecoveryCard() {
                     }
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("all" to "All methods", "quick" to "Quick scan", "deep" to "Deep scan").forEach { (k, n) -> PopChip(mode == k, { mode = k }, { Text(n) }) }
+                    listOf("all" to "All methods", "quick" to "Quick scan", "deep" to "Deep scan", "lost" to "After a format").forEach { (k, n) -> PopChip(mode == k, { mode = k }, { Text(n) }) }
                 }
-                Text("Quick keeps names and folders (FAT, exFAT, NTFS). Deep finds files by their content on any disk, without names.",
+                Text("Quick lists deleted files with their names (FAT, exFAT, NTFS, ext3/4, Mac HFS+). Deep finds files by their content " +
+                    "on any disk, without names. After a format brings back names on NTFS, and on FAT or exFAT formatted the same way again.",
                     style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 if (!running) Button({ scan() }, Modifier.fillMaxWidth()) { Text("Start scan") }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -271,6 +285,23 @@ fun DataRecoveryCard() {
                             } catch (e: IOException) { out.delete(); throw e }
                         }
                     }, enabled = !running) { Text("Back up to image") }
+                    OutlinedButton({
+                        task("Rescue copy…") { cancel ->
+                            val t = targets[target]
+                            val begin = t.start * 512
+                            val length = t.count * 512
+                            val dir = folder("Recovered")
+                            val old = Rescue.unfinished(dir, begin, length)
+                            if (old == null && dir.usableSpace < length + (200L shl 20)) throw IOException("Free ${human(length)} on the phone first")
+                            val source = (if (toUsb) path else image) ?: throw IOException("Nothing selected")
+                            Rescue(source, begin, length, old ?: File(dir, "rescue-${stamp()}.img"), if (toUsb) listOf("su") else listOf("sh"),
+                                if (toUsb) ::realPath else { p -> p }).run(cancel) { done, bad, pass ->
+                                frac = done.toFloat() / length
+                                phase = (if (pass == 1) "Rescue copy" else "Retrying bad places") + ": ${human(done)} copied" +
+                                    if (bad > 0) ", ${human(bad)} unread" else ""
+                            }
+                        }
+                    }, enabled = !running) { Text("Rescue failing drive") }
                     OutlinedButton({
                         task("Loading the scan…") {
                             found = loadSession(File(session), onDisk { it.size }); picked = emptySet(); page = 0

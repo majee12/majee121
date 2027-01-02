@@ -314,7 +314,7 @@ fun PartitionCard() {
                         OutlinedButton({ ask = "bootfix" }, enabled = !running) { Text("Repair boot sector") }
                         OutlinedButton({ ask = "imageout" }, enabled = !running) { Text("Image this partition") }
                         OutlinedButton({ file = ""; ask = "imagein" }, enabled = !running && (e?.locked != true || e.logical)) { Text("Restore from .img…", color = cs.error) }
-                        if (r.fs in setOf("fat32", "fat16", "exfat", "ntfs")) OutlinedButton({
+                        if (r.fs in setOf("fat32", "fat16", "exfat", "ntfs", "ext2", "ext3", "ext4", "hfsplus")) OutlinedButton({
                             task("Looking for deleted files…", false) { d, _ ->
                                 val list = Recover.deleted(d, r.start, { cancel.get() }) { a, b -> frac = a.toFloat() / b.coerceAtLeast(1) }
                                 deleted = list; filter = ""
