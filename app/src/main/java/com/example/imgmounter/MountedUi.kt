@@ -176,7 +176,7 @@ private fun DiskCard(
             val mounted = mounts.filter { it.offset == p.offset }
             DetailRow("Name", p.label)
             if (p.size > 0) DetailRow("Size", human(p.size))
-            DetailRow("File system", if (p.fs == "unknown") "Not recognised" else p.fs.uppercase())
+            DetailRow("File system", if (p.fs == "unknown") "Not recognised" else fsName(p.fs))
             DetailRow("Starts at", human(p.offset))
             if (p.fs == "hfsplus") JournalButton(source, p)
             if (mounted.isEmpty()) {
@@ -190,7 +190,7 @@ private fun DiskCard(
                     }
                 }) { Text("Mount") }
             } else mounted.forEach { m ->
-                Text("Mounted at ${disp(m.mp)} (${m.fs.uppercase()})", style = MaterialTheme.typography.bodySmall)
+                Text("Mounted at ${disp(m.mp)} (${fsName(m.fs)})", style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                     TextButton({ onUnmount(m) }) { Text("Unmount") }
                     FilledTonalButton({ onOpen(m.mp) }) { Text("Open files") }

@@ -69,22 +69,28 @@ fun VolumeBar(parts: List<Part>, selected: Int, source: String? = null, live: Ma
             volumeUsage(source, p.offset)?.let { found = found + (p.offset to it); value = found }
         }
     }
-    val filled = parts.any { it.offset in live || it.offset in read }
     val textScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val min = if (filled) 92.dp else 64.dp
+        val min = 164.dp * textScale
         val gap = 6.dp
         val spare = (maxWidth - min * parts.size - gap * (parts.size - 1)).coerceAtLeast(0.dp)
-        val total = parts.sumOf { it.size }.coerceAtLeast(1L)
+        // A whole image or drive may come without a size, so the volume's own figure stands in for it.
+        val sizes = parts.map { p -> if (p.size > 0) p.size else (live[p.offset] ?: read[p.offset])?.total ?: 0L }
+        val total = sizes.sum()
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(gap)) {
             parts.forEachIndexed { i, p ->
                 val on = i == selected
-                val use = live[p.offset] ?: read[p.offset]
+                val found = live[p.offset] ?: read[p.offset]
+                // A file system that claims more than its partition holds would give nonsense figures.
+                val oversized = found != null && p.size > 0 && found.total > p.size + (1L shl 20)
+                val use = found?.takeUnless { oversized }
+                val share = if (total > 0) sizes[i].toFloat() / total else 1f / parts.size
                 Surface(
-                    onClick = { onSelect(i) }, shape = RoundedCornerShape(12.dp),
+                    onClick = { onSelect(i) }, shape = RoundedCornerShape(16.dp),
                     color = if (on) cs.primaryContainer else if (p.fs == "unknown") cs.surfaceContainer else cs.tertiaryContainer,
                     border = if (on) BorderStroke(2.dp, cs.onPrimaryContainer) else null,
-                    modifier = Modifier.width(min + spare * (p.size.toFloat() / total)).height((if (filled) 116.dp else 84.dp) * textScale)
+                    // A single volume takes the whole row.
+                    modifier = Modifier.width(if (parts.size == 1) maxWidth else min + spare * share).height(68.dp * textScale)
                 ) {
                     Box(Modifier.fillMaxSize()) {
                         // The shaded part is the space in use. It takes the tile's own text colour, faintly.
@@ -92,15 +98,12 @@ fun VolumeBar(parts: List<Part>, selected: Int, source: String? = null, live: Ma
                             Modifier.fillMaxHeight().fillMaxWidth((use.used.toFloat() / use.total).coerceIn(0f, 1f))
                                 .background(LocalContentColor.current.copy(alpha = 0.18f))
                         )
-                        Column(Modifier.fillMaxHeight().padding(8.dp), verticalArrangement = Arrangement.Center) {
+                        Column(Modifier.fillMaxHeight().padding(horizontal = 10.dp), verticalArrangement = Arrangement.Center) {
                             Text(p.label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val size = if (p.size > 0) p.size else use?.total ?: 0L
-                            Text(human(size), style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                            Text(if (p.fs == "unknown") "No file system" else p.fs.uppercase(), style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                            if (use != null) {
-                                Text("${human(use.used)} used", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${human(use.free)} free", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
+                            val kind = if (p.fs == "unknown") "No file system" else if (p.fs.startsWith("fuse")) "FUSE" else p.fs.uppercase()
+                            Text("${human(sizes[i])} · $kind", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (use != null) Text("${human(use.used)} used · ${human(use.free)} free", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            else if (oversized) Text("File system too big: reformat", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -108,6 +111,9 @@ fun VolumeBar(parts: List<Part>, selected: Int, source: String? = null, live: Ma
         }
     }
 }
+
+/** What to call a mounted file system: the bundled drivers report their program's name. */
+fun fsName(fs: String) = if (fs.startsWith("fuse.")) "Bundled driver (" + fs.removePrefix("fuse.").removePrefix("lib").removeSuffix(".so") + ")" else fs.uppercase()
 
 @Composable
 fun DetailRow(label: String, value: String) {
