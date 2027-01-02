@@ -28,7 +28,7 @@ object HfsPlus {
         return b.array()
     }
     private fun perms(b: ByteBuffer, p: Int, mode: Int, dir: Boolean) {
-        b.putInt(p, 99); b.putInt(p + 4, 99); b.putShort(p + 10, ((if (dir) 0x4000 else 0x8000) or (mode and 0xFFF)).toShort())
+        b.putInt(p, 0); b.putInt(p + 4, 0); b.putShort(p + 10, ((if (dir) 0x4000 else 0x8000) or (mode and 0xFFF)).toShort())
     }
     private fun fork(b: ByteBuffer, p: Int, logical: Long, clump: Int, start: Int, count: Int) {
         b.putLong(p, logical); b.putInt(p + 8, clump); b.putInt(p + 12, count)
@@ -110,6 +110,8 @@ object HfsPlus {
                     d.putShort(0, 1); d.putInt(4, n.kids.size); d.putInt(8, cid)
                     for (o in intArrayOf(12, 16, 20, 24)) d.putInt(o, m)
                     perms(d, 32, if (cid == 2) (n.mode or 493) else n.mode, true)
+                    // Finder flag "has a custom icon", which makes Macs look for .VolumeIcon.icns.
+                    if (cid == 2 && n.kids.any { it.name == ".VolumeIcon.icns" }) d.putShort(56, 0x0400)
                     recs.add(Rec(pid, sn, key(pid, nb), d.array()))
                     val t = ByteBuffer.allocate(10 + nb.size)
                     t.putShort(0, 3); t.putInt(4, pid); t.putShort(8, (nb.size / 2).toShort())

@@ -97,7 +97,7 @@ private fun unpackApp(cpio: File, into: File, lines: MutableList<String>): Strin
             val match = APP_NAME.find(name)
             if (match != null && app == null) app = match.value
             if (match != null) Live.add(name.substring(match.range.first))
-            val path = if (match != null) "/" + name.substring(match.range.first) else null
+            val path = if (match != null && !name.substringAfterLast('/').startsWith("._")) "/" + name.substring(match.range.first) else null
             val type = mode and 61440            // S_IFMT
             val perms = mode and 4095
             var out: OutputStream? = null
@@ -387,6 +387,9 @@ private suspend fun writeInstaller(
         if (media) {
             val name = app ?: return@withContext "Failed: no installer app was found. Nothing was erased"
             manifest.appendText(mediaLines(boot, baseDmg, chunklist, name, work).joinToString("\n", postfix = "\n"))
+            // The installer's own icon, so the Mac's startup menu shows the macOS version, not a plain drive.
+            found.map { it.split('\t') }.firstOrNull { it[0] == "F" && it[1].endsWith("/Contents/Resources/InstallAssistant.icns") }
+                ?.let { manifest.appendText("F\t/.VolumeIcon.icns\t${it[2]}\t420\n") }
             if (withOclp) {
                 step("Getting OpenCore Legacy Patcher")
                 // Kept outside the work folder, so that it is downloaded only once.
