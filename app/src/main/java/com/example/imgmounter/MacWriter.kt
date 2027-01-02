@@ -150,6 +150,11 @@ private suspend fun clearWork(work: File): String? {
     }
 }
 
+/** True for a package: Apple's InstallAssistant.pkg is still one after being renamed to SharedSupport.dmg. */
+private fun isXar(file: File): Boolean = try {
+    RandomAccessFile(file, "r").use { it.length() >= 4 && it.readInt() == 0x78617221 }
+} catch (e: IOException) { false }
+
 private suspend fun writeInstaller(
     libDir: String, src: File?, picked: File?, appDir: File?, usb: UsbBlock?, image: String, slot: Slot?, withOclp: Boolean, onWriting: () -> Unit, report: (String) -> Unit, progress: (Float) -> Unit): String = withContext(Dispatchers.IO) {
     val running = coroutineContext
@@ -181,7 +186,7 @@ private suspend fun writeInstaller(
         val media = legacy == null && (isPkgFile || modernApp)
         val need = if (legacy != null) legacy.length() * 3 + (3L shl 30)
             else if (media && isPkgFile) picked!!.length() * 2 + (5L shl 30)
-            else if (media) File(appDir, "Contents/SharedSupport/SharedSupport.dmg").length() * 2 + (5L shl 30)
+            else if (media) File(appDir, "Contents/SharedSupport/SharedSupport.dmg").length() * 3 + (5L shl 30)
             else if (isPkgFile) picked!!.length() * 3 + (5L shl 30) else maxOf(9L shl 30, (picked?.length() ?: 0L) * 2 + (3L shl 30))
         if (work.usableSpace < need) return@withContext "Failed: free at least ${human(need)} on the phone first"
 
@@ -239,7 +244,10 @@ private suspend fun writeInstaller(
         /** Takes the boot files, and the startup system if none was downloaded, out of SharedSupport.dmg. */
         suspend fun mediaParts(support: File): File {
             step("Opening SharedSupport.dmg")
-            val zip = take(support, "*.zip", "zip")
+            // In a complete installer this file is the whole package, with the disk image inside it.
+            val image = if (isXar(support)) take(support, "SharedSupport.dmg", "inner") else support
+            val zip = take(image, "*.zip", "zip")
+            if (image != support) image.delete()
             step("Taking the boot files out of the installer")
             val paths = MEDIA_ZIP_PATHS.joinToString(" ") { q(it) }
             val (code, out) = run7z("${q(sevenZip)} x -y -bb1 -bsp1 -o${q(realPath(boot.path))} ${q(realPath(zip.path))} $paths", progress)
@@ -309,6 +317,8 @@ private suspend fun writeInstaller(
             appBytes = files.bytes
             val inside = File(appDir, files.support)
             val support = File(inside, "SharedSupport.dmg")
+            if (support.isFile && !isXar(support)) return@withContext "Failed: the SharedSupport.dmg in this app folder " +
+                "is only part of the installer, so a Mac would call it damaged. Choose InstallAssistant.pkg instead. Nothing was erased"
             baseDmg = if (support.isFile) mediaParts(support) else File(inside, "BaseSystem.dmg")
         } else if (picked == null) {
             val dir = src ?: return@withContext "Failed: choose a .pkg or .dmg file first"
@@ -328,7 +338,10 @@ private suspend fun writeInstaller(
             val support = unpackPackage(picked)
                 ?: return@withContext "Failed: this package has no SharedSupport.dmg. Choose InstallAssistant.pkg (Big Sur or newer)"
             baseDmg = mediaParts(support)
-            shared = listOf("SharedSupport.dmg" to support)
+            support.delete()
+            // Apple's own installer puts the whole package here, renamed. macOS checks it as one and
+            // calls the installer "damaged" if it only finds the disk image that is inside.
+            shared = listOf("SharedSupport.dmg" to picked)
         } else {
             if (picked.name.equals("SharedSupport.dmg", true)) return@withContext "Failed: SharedSupport.dmg can't start a Mac. Choose InstallAssistant.pkg"
             baseDmg = picked

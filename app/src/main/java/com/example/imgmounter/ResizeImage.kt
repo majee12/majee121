@@ -121,9 +121,8 @@ private suspend fun inUse(path: String): String? {
     val folder = path.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_")
     if (listMounts().any { it.file == path || it.mp.substringAfterLast('/').startsWith(folder) }) return "Unmount the image first"
     if (usbStatus()?.first == path) return "Stop USB sharing first"
-    // Anything else still holding the file open as a disk.
-    if (Root.run(ns("losetup -a 2>/dev/null | grep -qF ${q("($path)")}")).first == 0) return "The image is still attached to a loop device. Unmount it first"
-    return null
+    // Clears loop devices left over from earlier runs, and reports one that is really in use.
+    return releaseTarget(path, null)
 }
 
 /** Changes the length of the raw image [file] to [bytes]. With [fill], the last partition takes the new space. */
