@@ -195,6 +195,9 @@ fun App(resumeTick: Int = 0) {
     }
     if (settings) SettingsDialog { settings = false }
     OutcomeDialog()
+    LaunchedEffect(UsbShare.request) {
+        UsbShare.request?.let { usbFile = disp(it); pick = null; propsFor = null; tab = 3; refresh(); UsbShare.request = null }
+    }
     propsFor?.let { ImageProperties(it, { propsFor = null }) { block -> job { block() } } }
 
     val wide = LocalConfiguration.current.screenWidthDp >= 720
@@ -282,8 +285,10 @@ fun App(resumeTick: Int = 0) {
                     else -> UsbScreen(usbFile, { usbFile = it }, usb, diag,
                         onStart = { ro, cd, mode ->
                             job {
-                                mounts.firstOrNull { it.file == realPath(usbFile) }?.let { unmountImage(it) }
-                                val m = shareUsb(usbFile, ro, cd, mode)
+                                val target = realPath(usbFile)
+                                listMounts().filter { it.file == target }.forEach { unmountImage(it) }
+                                val m = if (listMounts().any { it.file == target }) "Failed: the image is still mounted. Close any app using it, unmount it and try again"
+                                    else shareUsb(usbFile, ro, cd, mode)
                                 if (m.startsWith("Sharing")) { usbOn = true; usb = usbFile to ro }
                                 m
                             }
@@ -438,6 +443,7 @@ fun Browse(
     var playingFile by remember { mutableStateOf<String?>(null) }
     var viewing by remember { mutableStateOf<String?>(null) }
     var props by remember { mutableStateOf<String?>(null) }
+    var resizing by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(path, tick, Prefs.folderSizes) {
         sizing = Prefs.folderSizes
         val files = entrySizes(path, false)
@@ -510,6 +516,9 @@ fun Browse(
                         IconButton({ onClip(Clip(sel.toList(), true)); sel = emptySet() }) { Icon(Ic.Move, "Move") }
                         IconButton({ sel = shown.map { full(it) }.toSet() }) { Icon(Ic.Check, "Select all") }
                         if (sel.size == 1) IconButton({ targets = sel.toList(); input = targets[0].substringAfterLast('/'); dlg = "rename" }) { Icon(Ic.Edit, "Rename") }
+                        sel.singleOrNull()?.takeIf { UsbShare.supports(it) && !java.io.File(it).isDirectory }?.let { f ->
+                            IconButton({ sel = emptySet(); UsbShare.request = f }) { Icon(Ic.Usb, "Share over USB") }
+                        }
                         IconButton({ targets = sel.toList(); dlg = "delete" }) { Icon(Ic.Delete, "Delete", tint = cs.error) }
                     }
                 } else {
@@ -634,6 +643,8 @@ fun Browse(
                 else {
                     SheetAction(Ic.Disc, "Mount options") { menu = null; onPick(fp) }
                     SheetAction(Ic.File, "Image properties and partitions") { menu = null; props = fp }
+                    if (canResizeImage(fp)) SheetAction(Ic.File, "Resize image") { menu = null; resizing = fp }
+                    if (UsbShare.supports(fp)) SheetAction(Ic.Usb, "Share over USB") { menu = null; UsbShare.request = fp }
                 }
             }
             SheetAction(Ic.Copy, "Copy") { menu = null; onClip(Clip(listOf(fp), false)) }
@@ -651,6 +662,7 @@ fun Browse(
         PhotoViewer(first, photos) { viewing = null }
     }
     props?.let { ImageProperties(it, { props = null }) { block -> doJob(block) } }
+    resizing?.let { ResizeImageDialog(it, { resizing = null }) { block -> resizing = null; doJob(block) } }
 
     when (dlg) {
         "newfile" -> CleanDialog(Ic.File, cs.primary, "New text file", { dlg = "" }, "Create", cs.primary, {

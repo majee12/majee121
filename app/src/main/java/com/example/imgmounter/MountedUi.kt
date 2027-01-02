@@ -179,6 +179,7 @@ private fun DiskCard(
             DetailRow("File system", if (p.fs == "unknown") "Not recognised" else fsName(p.fs))
             DetailRow("Starts at", human(p.offset))
             if (p.fs == "hfsplus") JournalButton(source, p)
+            ShareUsbButton(source)
             if (mounted.isEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) { Text("Read-only", Modifier.weight(1f)); Switch(ro, { ro = it }) }
                 FilledTonalButton({

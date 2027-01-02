@@ -57,7 +57,7 @@ private fun readView(d: PDisk): DiskView {
 }
 
 /** Folder on the phone for backups and recovered files. Made by the app so that it can write there. */
-private fun outDir(name: String): File =
+internal fun outDir(name: String): File =
     File("/storage/emulated/0/IMGMounter/$name").apply { if (!isDirectory && !mkdirs()) throw IOException("Could not create $path. Allow All files access for the app.") }
 
 private fun stamp() = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
@@ -242,7 +242,10 @@ fun PartitionCard() {
                     }
                 }
                 OutlinedButton({ refresh++ }, enabled = !running) { Text("Refresh") }
-            } else PathField(image, "Raw disk image", true) { image = it; forget() }
+            } else {
+                PathField(image, "Raw disk image", true) { image = it; forget() }
+                ShareUsbButton(image, enabled = !running)
+            }
             val ready = !running && if (toUsb) drive != null else image.isNotBlank()
             Button({ task("Reading the disk…", false) { _, _ -> "" } }, Modifier.fillMaxWidth(), enabled = ready) { Text("Open (changes nothing)") }
         }

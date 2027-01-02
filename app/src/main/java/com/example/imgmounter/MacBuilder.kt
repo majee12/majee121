@@ -4,6 +4,8 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -13,6 +15,7 @@ import kotlinx.coroutines.withContext
 // the "Build OCLP EFIs" workflow, and its Mac app can go on the installer drive for the patches after install.
 
 const val OCLP_VERSION = "2.5.1"
+private const val OCLP_RELEASES = "https://api.github.com/repos/dortania/OpenCore-Legacy-Patcher/releases?per_page=20"
 private const val OCLP_PKG = "https://github.com/dortania/OpenCore-Legacy-Patcher/releases/download/$OCLP_VERSION/OpenCore-Patcher.pkg"
 private const val OCLP_PKG_SHA256 = "e4b65f633f97818b26135ba19e528e59dd100a986cf11bdcde62ef51f1e1603a"
 
@@ -33,23 +36,57 @@ val OCLP_MODELS: List<String> = (
     ).split(" ")
 
 /** One EFI setting; [values] are pairs of what is sent to the build and what is shown. "" keeps OCLP's own choice. */
-class OclpSetting(val key: String, val label: String, val values: List<Pair<String, String>>)
+class OclpSetting(val group: String, val key: String, val label: String, val values: List<Pair<String, String>>)
+
+/** The tabs, in the order of OpenCore Legacy Patcher's own Settings window. */
+val OCLP_GROUPS = listOf("Boot", "Hardware", "Graphics", "SMBIOS", "Security", "Advanced")
 
 private val DEFAULT = "" to "OCLP default"
 private val ON_OFF = listOf(DEFAULT, "on" to "On", "off" to "Off")
 
 val OCLP_SETTINGS = listOf(
-    OclpSetting("spoof", "Model to spoof", listOf(DEFAULT) + ("MacBookAir8,1 MacBookAir9,1 MacBookPro15,1 MacBookPro15,2 " +
+    OclpSetting("SMBIOS", "spoof", "Model to spoof", listOf(DEFAULT) + ("MacBookAir8,1 MacBookAir9,1 MacBookPro15,1 MacBookPro15,2 " +
         "MacBookPro16,1 Macmini8,1 iMac18,3 iMac19,1 iMac20,1 iMacPro1,1 MacPro7,1").split(" ").map { it to it }),
-    OclpSetting("level", "Spoof level", listOf(DEFAULT, "None" to "None", "Minimal" to "Minimal (board ID)",
+    OclpSetting("SMBIOS", "level", "Spoof level", listOf(DEFAULT, "None" to "None", "Minimal" to "Minimal (board ID)",
         "Moderate" to "Moderate (model)", "Advanced" to "Advanced (model and serial)")),
-    OclpSetting("sip", "System Integrity Protection", listOf(DEFAULT, "enabled" to "Enabled", "lowered" to "Lowered")),
-    OclpSetting("secureboot", "SecureBootModel", ON_OFF),
-    OclpSetting("amfi", "AMFI", listOf(DEFAULT, "disabled" to "Disabled")),
-    OclpSetting("verbose", "Verbose boot", ON_OFF),
-    OclpSetting("kextdebug", "Kext debug logging", ON_OFF),
-    OclpSetting("picker", "Boot picker", listOf(DEFAULT, "on" to "Shown", "off" to "Hidden")),
-    OclpSetting("timeout", "Picker timeout", listOf(DEFAULT, "0" to "Wait for me", "5" to "5 seconds", "10" to "10 seconds", "30" to "30 seconds"))
+    OclpSetting("Security", "sip", "System Integrity Protection", listOf(DEFAULT, "enabled" to "Enabled", "lowered" to "Lowered")),
+    OclpSetting("Security", "secureboot", "SecureBootModel", ON_OFF),
+    OclpSetting("Security", "amfi", "AMFI", listOf(DEFAULT, "disabled" to "Disabled")),
+    OclpSetting("Boot", "verbose", "Verbose boot", ON_OFF),
+    OclpSetting("Advanced", "kextdebug", "Kext debug logging", ON_OFF),
+    OclpSetting("Boot", "picker", "Boot picker", listOf(DEFAULT, "on" to "Shown", "off" to "Hidden")),
+    OclpSetting("Boot", "timeout", "Picker timeout", listOf(DEFAULT, "0" to "Wait for me", "5" to "5 seconds", "10" to "10 seconds", "30" to "30 seconds")),
+    // On/off switches, named as in scripts/oclp-build-efis.py.
+    OclpSetting("Boot", "firewire", "FireWire boot", ON_OFF),
+    OclpSetting("Boot", "nvmeboot", "NVMe boot in firmware", ON_OFF),
+    OclpSetting("Boot", "xhciboot", "XHCI (USB 3 card) boot in firmware", ON_OFF),
+    OclpSetting("Boot", "vault", "OpenCore vaulting", ON_OFF),
+    OclpSetting("Hardware", "thunderboltoff", "Disable Thunderbolt", ON_OFF),
+    OclpSetting("Hardware", "wowlan", "Wake on Wireless LAN", ON_OFF),
+    OclpSetting("Hardware", "gmux", "Windows GPU switching (GMUX)", ON_OFF),
+    OclpSetting("Hardware", "nocpufriend", "Disable CPUFriend", ON_OFF),
+    OclpSetting("Hardware", "nothrottle", "Disable firmware throttling", ON_OFF),
+    OclpSetting("Hardware", "quadthread", "Force quad thread", ON_OFF),
+    OclpSetting("Hardware", "applealc", "AppleALC audio", ON_OFF),
+    OclpSetting("Hardware", "otherdrives", "Third-party drive support", ON_OFF),
+    OclpSetting("Hardware", "nvmefix", "NVMe power fixes", ON_OFF),
+    OclpSetting("Hardware", "trimtimeout", "APFS TRIM timeout", ON_OFF),
+    OclpSetting("Hardware", "nohibernatefix", "Disable ConnectDrivers (hibernation)", ON_OFF),
+    OclpSetting("Graphics", "ts2", "TeraScale 2 acceleration", ON_OFF),
+    OclpSetting("Graphics", "drm", "iMac14,x DRM support", ON_OFF),
+    OclpSetting("Graphics", "nvweb", "Nvidia Web Drivers", ON_OFF),
+    OclpSetting("Graphics", "output", "Mac Pro output with PC graphics card", ON_OFF),
+    OclpSetting("Graphics", "amdgop", "AMD GOP injection", ON_OFF),
+    OclpSetting("Graphics", "keplergop", "Nvidia Kepler GOP injection", ON_OFF),
+    OclpSetting("Graphics", "demux", "Software demux", ON_OFF),
+    OclpSetting("SMBIOS", "nativespoof", "Allow spoofing native models", ON_OFF),
+    OclpSetting("Advanced", "ocdebug", "OpenCore debug build", ON_OFF),
+    OclpSetting("Advanced", "nvram", "Write to NVRAM", ON_OFF),
+    OclpSetting("Advanced", "featureunlock", "FeatureUnlock (Sidecar, AirPlay)", ON_OFF),
+    OclpSetting("Advanced", "nomediaanalysis", "Disable mediaanalysisd", ON_OFF),
+    OclpSetting("Advanced", "surplus", "Force SurPlus patch", ON_OFF),
+    OclpSetting("Advanced", "vmm", "Force VMM patch", ON_OFF),
+    OclpSetting("Advanced", "vmmcpuid", "Set VMM bit in CPUID", ON_OFF)
 )
 
 /** What the build is asked for: the model, then the changed settings in a fixed order. */
@@ -104,5 +141,30 @@ suspend fun downloadOclpApp(folder: File): File = withContext(Dispatchers.IO) {
     val job = currentCoroutineContext()
     Downloads.fetch(OCLP_PKG, pkg, "OpenCore Legacy Patcher $OCLP_VERSION", { !job.isActive })
     if (sha256(pkg) != OCLP_PKG_SHA256) { pkg.delete(); throw IOException("OpenCore-Patcher.pkg failed its check. Try again") }
+    pkg
+}
+
+/** The newest official release above the stable $OCLP_VERSION, such as a release candidate, or null if there is none. */
+suspend fun latestOclpPreview(): String? = withContext(Dispatchers.IO) {
+    val list = JSONArray(ghOpen(OCLP_RELEASES).inputStream.use { it.readBytes().toString(Charsets.UTF_8) })
+    fun number(tag: String) = tag.substringBefore('-').split('.').fold(0) { n, p -> n * 1000 + (p.toIntOrNull() ?: 0) }
+    (0 until list.length()).map { list.getJSONObject(it).getString("tag_name") }
+        .firstOrNull { it.matches(Regex("[0-9A-Za-z._-]+")) && number(it) > number(OCLP_VERSION) }
+}
+
+/** The Mac app of preview [tag], checked against the checksum GitHub lists for it. */
+suspend fun downloadOclpPreviewApp(folder: File, tag: String): File = withContext(Dispatchers.IO) {
+    val url = "https://api.github.com/repos/dortania/OpenCore-Legacy-Patcher/releases/tags/$tag"
+    val assets = JSONObject(ghOpen(url).inputStream.use { it.readBytes().toString(Charsets.UTF_8) }).getJSONArray("assets")
+    val asset = (0 until assets.length()).map { assets.getJSONObject(it) }
+        .firstOrNull { it.getString("name") == "OpenCore-Patcher.pkg" } ?: throw IOException("$tag has no OpenCore-Patcher.pkg")
+    val expected = asset.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")
+        ?: throw IOException("$tag has no checksum, so it can't be verified")
+    val pkg = File(folder, "OpenCore-Patcher-$tag.pkg")
+    if (pkg.isFile && sha256(pkg).equals(expected, ignoreCase = true)) return@withContext pkg
+    folder.mkdirs()
+    val job = currentCoroutineContext()
+    Downloads.fetch(asset.getString("browser_download_url"), pkg, "OpenCore Legacy Patcher $tag", { !job.isActive })
+    if (!sha256(pkg).equals(expected, ignoreCase = true)) { pkg.delete(); throw IOException("The download failed its check. Try again") }
     pkg
 }

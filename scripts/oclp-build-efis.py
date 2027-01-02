@@ -31,9 +31,45 @@ SETTINGS = {
     "secureboot": (ON_OFF, ["secure_status"]),
     "amfi": ({"disabled": True}, ["disable_amfi", "disable_cs_lv"]),
 }
+# Plain on/off switches. The names match OCLP_SETTINGS in MacBuilder.kt.
+SWITCHES = {
+    "firewire": "firewire_boot",
+    "nvmeboot": "nvme_boot",
+    "xhciboot": "xhci_boot",
+    "vault": "vault",
+    "thunderboltoff": "disable_tb",
+    "wowlan": "enable_wake_on_wlan",
+    "gmux": "dGPU_switch",
+    "nocpufriend": "disallow_cpufriend",
+    "nothrottle": "disable_fw_throttle",
+    "quadthread": "force_quad_thread",
+    "applealc": "set_alc_usage",
+    "otherdrives": "allow_3rd_party_drives",
+    "nvmefix": "allow_nvme_fixing",
+    "trimtimeout": "apfs_trim_timeout",
+    "nohibernatefix": "disable_connectdrivers",
+    "ts2": "allow_ts2_accel",
+    "drm": "drm_support",
+    "nvweb": "force_nv_web",
+    "output": "force_output_support",
+    "amdgop": "amd_gop_injection",
+    "keplergop": "nvidia_kepler_gop_injection",
+    "demux": "software_demux",
+    "nativespoof": "allow_native_spoofs",
+    "ocdebug": "opencore_debug",
+    "nvram": "nvram_write",
+    "featureunlock": "fu_status",
+    "nomediaanalysis": "disable_mediaanalysisd",
+    "surplus": "force_surplus",
+    "vmm": "force_vmm",
+    "vmmcpuid": "set_vmm_cpuid",
+}
+SETTINGS.update({name: (ON_OFF, [variable]) for name, variable in SWITCHES.items()})
 overrides = {}
 for item in settings:
     name, _, value = item.partition("=")
+    if name == "oclp":  # which release to clone; the workflow reads it, and it is part of the file name
+        continue
     if name not in SETTINGS or value not in SETTINGS[name][0]:
         sys.exit(f"Unknown setting: {item}")
     for variable in SETTINGS[name][1]:
@@ -58,6 +94,8 @@ for model in models:
         c.gui_mode = True
         defaults.GenerateDefaults(model, False, c)
         for variable, value in overrides.items():  # after the defaults, which would undo them
+            if not hasattr(c, variable):  # a renamed option must not be dropped in silence
+                raise RuntimeError(f"This OCLP version has no setting called {variable}")
             setattr(c, variable, value)
         build.BuildOpenCore(model, c)
         efi = c.opencore_release_folder / "EFI"

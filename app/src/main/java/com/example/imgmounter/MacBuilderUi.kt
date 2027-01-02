@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 @Composable
 private fun Choice(label: String, shown: String, options: List<Pair<String, String>>, pick: (String) -> Unit) {
@@ -27,6 +28,7 @@ private fun Choice(label: String, shown: String, options: List<Pair<String, Stri
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MacBuilderCard(busy: Boolean, act: (suspend () -> String) -> Unit) {
     val ctx = LocalContext.current
@@ -36,19 +38,61 @@ fun MacBuilderCard(busy: Boolean, act: (suspend () -> String) -> Unit) {
     var chosen by remember { mutableStateOf(OCLP_SETTINGS.associate { it.key to (saved.getString(it.key, "") ?: "") }) }
     var more by remember { mutableStateOf(chosen.values.any { it.isNotEmpty() }) }
     var note by remember { mutableStateOf("") }
-    val request = oclpRequest(id, chosen)
+    var group by remember { mutableStateOf(OCLP_GROUPS.first()) }
+    // A preview stays chosen while the app is closed, so the finished build can still be picked up.
+    var preview by remember { mutableStateOf(saved.getString("preview", "") ?: "") }
+    var checking by remember { mutableStateOf(false) }
+    var previewNote by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    // The preview's tag travels with the settings, which gives its build a file name of its own.
+    val request = oclpRequest(id, if (preview.isEmpty()) chosen else chosen + ("oclp" to preview))
     val custom = ' ' in request
 
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("OpenCore Legacy Patcher $OCLP_VERSION", style = MaterialTheme.typography.titleMedium)
+            Text("OpenCore Legacy Patcher " + preview.ifEmpty { "$OCLP_VERSION (stable)" }, style = MaterialTheme.typography.titleMedium)
             Text("For Macs that Apple's macOS no longer supports: Big Sur to Sequoia.", style = MaterialTheme.typography.bodySmall)
+            if (preview.isEmpty()) OutlinedButton({
+                checking = true; previewNote = ""
+                scope.launch {
+                    try {
+                        val tag = latestOclpPreview()
+                        if (tag == null) previewNote = "There is no preview newer than $OCLP_VERSION right now"
+                        else { preview = tag; note = ""; saved.edit().putString("preview", tag).apply() }
+                    } catch (e: Exception) { previewNote = "Could not check for a preview: ${e.message}" }
+                    checking = false
+                }
+            }, Modifier.fillMaxWidth(), enabled = !busy && !checking) { Text(if (checking) "Checking…" else "Test a preview version") }
+            else {
+                Text("Preview build for testing. It can crash, fail to boot or lose data, so use a spare Mac or keep a full backup.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Button({
+                    preview = ""; note = ""; previewNote = ""; saved.edit().remove("preview").apply()
+                }, Modifier.fillMaxWidth(), enabled = !busy && !checking) { Text("Back to stable $OCLP_VERSION") }
+                OutlinedButton({
+                    val tag = preview
+                    act {
+                        Live.clear()
+                        // Kept alive in the background: this download takes a while.
+                        try { "Saved to " + Background.working(ctx) { downloadOclpPreviewApp(java.io.File("/sdcard/IMGMounter/oclp"), tag) }.path + ". Copy it to the Mac and open it there" }
+                        catch (e: Exception) { "Could not get the $tag app: ${e.message}" }
+                    }
+                }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Download the preview Mac app (about 1 GB)") }
+            }
+            if (previewNote.isNotEmpty()) Text(previewNote, style = MaterialTheme.typography.bodySmall)
             Choice("Mac model (About This Mac > System Report > Model Identifier)", id, OCLP_MODELS.map { it to it }) {
                 id = it; note = ""; saved.edit().putString("model", it).apply()
             }
-            TextButton({ more = !more }) { Text(if (more) "Hide EFI settings" else "Spoofing and other EFI settings") }
+            TextButton({ more = !more }) { val changed = chosen.values.count { it.isNotEmpty() }
+                Text((if (more) "Hide build settings" else "Build settings") + if (changed > 0) " ($changed changed)" else "") }
             if (more) {
-                OCLP_SETTINGS.forEach { s ->
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OCLP_GROUPS.forEach { g ->
+                        val n = OCLP_SETTINGS.count { it.group == g && !chosen[it.key].isNullOrEmpty() }
+                        PopChip(group == g, { group = g }, { Text(if (n > 0) "$g ($n)" else g) })
+                    }
+                }
+                OCLP_SETTINGS.filter { it.group == group }.forEach { s ->
                     Choice(s.label, s.values.first { it.first == chosen[s.key] }.second, s.values) {
                         chosen = chosen + (s.key to it); note = ""
                         // A model to spoof does nothing at level None, which is many Macs' default.
@@ -56,14 +100,18 @@ fun MacBuilderCard(busy: Boolean, act: (suspend () -> String) -> Unit) {
                         saved.edit().apply { chosen.forEach { (k, v) -> putString(k, v) } }.apply()
                     }
                 }
+                OutlinedButton({
+                    chosen = chosen.mapValues { "" }; note = ""
+                    saved.edit().apply { chosen.keys.forEach { remove(it) } }.apply()
+                }, enabled = chosen.values.any { it.isNotEmpty() }) { Text("Reset to OCLP defaults") }
                 Text(
-                    "OCLP default is right for most Macs. To report another model, set both the model and a Moderate level. " +
-                        "Enabling SIP or SecureBootModel can block the graphics and Wi-Fi patches.",
+                    "OCLP default is right for most Macs, and a wrong setting can stop a Mac booting, so keep a working installer drive. " +
+                        "To report another model, set both the model and a Moderate level. Enabling SIP or SecureBootModel can block the graphics and Wi-Fi patches.",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
             if (custom) {
-                Text("Changed settings need their own build: tap below, then Run workflow on GitHub, paste into the model box and run. " +
+                Text("Preview versions and changed settings need their own build: tap below, then Run workflow on GitHub, paste into the model box and run. " +
                     "When it finishes, tap Install.", style = MaterialTheme.typography.bodySmall)
                 OutlinedButton({
                     (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)

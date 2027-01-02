@@ -57,6 +57,7 @@ fun ImageProperties(start: String, onClose: () -> Unit, doJob: (suspend () -> St
     var page by remember { mutableIntStateOf(0) }
     var tick by remember { mutableIntStateOf(0) }
     var format by remember { mutableStateOf(false) }
+    var resize by remember { mutableStateOf(false) }
     var images by remember { mutableStateOf(listOf<String>()) }
     val dir = start.substringBeforeLast('/')
 
@@ -144,6 +145,8 @@ fun ImageProperties(start: String, onClose: () -> Unit, doJob: (suspend () -> St
                                             }
                                         }) { Text("▶ Mount") }
                                         OutlinedButton({ format = true }) { Text("Format…", color = cs.error) }
+                                        if (canResizeImage(file)) OutlinedButton({ resize = true }) { Text("Resize image…") }
+                                        ShareUsbButton(file, before = onClose)
                                     }
                                     Column {
                                         DetailRow("Size", human(p.size))
@@ -159,6 +162,8 @@ fun ImageProperties(start: String, onClose: () -> Unit, doJob: (suspend () -> St
             }
         }
     }
+
+    if (resize) ResizeImageDialog(file, { resize = false }) { block -> resize = false; onClose(); doJob(block) }
 
     val d = info
     if (format && d != null) {
