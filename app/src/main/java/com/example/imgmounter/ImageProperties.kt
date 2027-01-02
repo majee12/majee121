@@ -68,6 +68,7 @@ fun ImageProperties(start: String, onClose: () -> Unit, doJob: (suspend () -> St
     LaunchedEffect(file, tick) { info = null; info = readInfo(file) }
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        CompactText {
         Surface(Modifier.fillMaxSize(), color = cs.surface) {
             BoxWithConstraints(Modifier.safeDrawingPadding()) {
                 val wide = maxWidth >= 720.dp
@@ -123,7 +124,7 @@ fun ImageProperties(start: String, onClose: () -> Unit, doJob: (suspend () -> St
                                     val i = sel.coerceIn(0, shown.lastIndex)
                                     val p = shown[i]
                                     Text("Volumes", style = MaterialTheme.typography.titleSmall)
-                                    VolumeBar(shown, i) { sel = it }
+                                    VolumeBar(shown, i, file) { sel = it }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         IconTile()
                                         Spacer(Modifier.width(12.dp))
@@ -157,6 +158,7 @@ fun ImageProperties(start: String, onClose: () -> Unit, doJob: (suspend () -> St
                     }
                 }
             }
+        }
         }
     }
 

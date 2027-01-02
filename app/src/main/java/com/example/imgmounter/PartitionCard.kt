@@ -263,7 +263,7 @@ fun PartitionCard() {
             if (t.damaged && t.readOnly == null) Button({ edit("Repairing the table…", "Both GPT copies rewritten") { _, old -> old } }, enabled = !running) { Text("Repair GPT") }
 
             Text("Volumes", style = MaterialTheme.typography.titleSmall)
-            VolumeBar(v.regions.map { Part(it.label, it.start * 512, it.count * 512, it.fs) }, i) { sel = it; deleted = emptyList() }
+            VolumeBar(v.regions.map { Part(it.label, it.start * 512, it.count * 512, it.fs) }, i, path()) { sel = it; deleted = emptyList() }
 
             if (r != null) {
                 val e = r.entry

@@ -704,7 +704,7 @@ fun MountDialog(
                     }
                 } else {
                     PopChip(sel == -1, { sel = -1 }, { Text(if (ps.isEmpty()) "Whole image (no partition table)" else "Whole image") })
-                    if (ps.isNotEmpty()) VolumeBar(ps, sel) { sel = it }
+                    if (ps.isNotEmpty()) VolumeBar(ps, sel, file) { sel = it }
                     ps.getOrNull(sel)?.let { p ->
                         Column {
                             Text("Partition ${sel + 1}", style = MaterialTheme.typography.titleLarge)
