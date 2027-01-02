@@ -151,7 +151,7 @@ private suspend fun clearWork(work: File): String? {
 }
 
 private suspend fun writeInstaller(
-    libDir: String, src: File?, picked: File?, appDir: File?, usb: UsbBlock?, image: String, slot: Slot?, onWriting: () -> Unit, report: (String) -> Unit, progress: (Float) -> Unit): String = withContext(Dispatchers.IO) {
+    libDir: String, src: File?, picked: File?, appDir: File?, usb: UsbBlock?, image: String, slot: Slot?, withOclp: Boolean, onWriting: () -> Unit, report: (String) -> Unit, progress: (Float) -> Unit): String = withContext(Dispatchers.IO) {
     val running = coroutineContext
     // Every new step first checks for Cancel.
     val step: (String) -> Unit = { running.ensureActive(); report(it) }
@@ -387,6 +387,12 @@ private suspend fun writeInstaller(
         if (media) {
             val name = app ?: return@withContext "Failed: no installer app was found. Nothing was erased"
             manifest.appendText(mediaLines(boot, baseDmg, chunklist, name, work).joinToString("\n", postfix = "\n"))
+            if (withOclp) {
+                step("Getting OpenCore Legacy Patcher")
+                // Kept outside the work folder, so that it is downloaded only once.
+                val pkg = downloadOclpApp(File("/sdcard/IMGMounter/oclp"))
+                manifest.appendText("F\t/OpenCore-Patcher.pkg\t${realPath(pkg.path)}\t420\n")
+            }
         } else if (app != null) {
             // Every older installer can be opened from Terminal, so installing never depends on a download.
             val start = File(work, "start.command").apply { writeText(START_SCRIPT) }
@@ -577,6 +583,7 @@ fun MacWriterCard(newer: Boolean) {
     var confirm by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
     var writing by remember { mutableStateOf(false) }
+    var withOclp by remember { mutableStateOf(false) }
     val legacyPicked = chosen.isNotBlank() && isLegacyInstaller(File(chosen))
     val imageName = if (legacyPicked) "OSX-installer" else if (newer) "macOS-installer" else "HighSierra-installer"
     val image = freeImage(imageName)
@@ -646,7 +653,7 @@ fun MacWriterCard(newer: Boolean) {
         running = true; writing = false; result = ""; frac = -1f; Live.clear()
         job = Background.scope.launch {
             try {
-                Background.working(ctx) { result = writeInstaller(ctx.applicationInfo.nativeLibraryDir, src, picked, appDir, usb, image, into, { writing = true }, { phase = it }) { frac = it } }
+                Background.working(ctx) { result = writeInstaller(ctx.applicationInfo.nativeLibraryDir, src, picked, appDir, usb, image, into, newer && withOclp, { writing = true }, { phase = it }) { frac = it } }
             } catch (e: CancellationException) {
                 result = "Cancelled. Nothing was written to the target"
                 throw e
@@ -679,6 +686,10 @@ fun MacWriterCard(newer: Boolean) {
             }
             if (missingTools.isNotEmpty()) Text("This build is missing: ${missingTools.joinToString()}. Check the GitHub build log.", color = MaterialTheme.colorScheme.error)
             if (chosen.isNotBlank() && !running) TextButton({ chosen = "" }) { Text("Clear file") }
+            if (newer) Row(Modifier.fillMaxWidth().clickable(enabled = !running) { withOclp = !withOclp }, verticalAlignment = Alignment.CenterVertically) {
+                Text("Add OpenCore Legacy Patcher (unsupported Macs, about 700 MB)", Modifier.weight(1f))
+                Switch(withOclp, { withOclp = it }, enabled = !running)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PopChip(toUsb, { toUsb = true }, { Text("USB drive") })
                 PopChip(!toUsb, { toUsb = false }, { Text(".img file") })
