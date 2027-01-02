@@ -145,7 +145,6 @@ private suspend fun space(mp: String): Pair<Long, Long>? {
  * One drive or image: its volumes side by side, and the details and buttons of the selected one.
  * [parts] is null while the partition table is being read. [tag] names the mount folder of a volume.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DiskCard(
     title: String, source: String, parts: List<Part>?, mounts: List<Mount>, whole: String, tag: (Int, Part) -> String,
@@ -154,79 +153,48 @@ private fun DiskCard(
     val cs = MaterialTheme.colorScheme
     var picked by remember(source) { mutableStateOf<Long?>(null) }
     var ro by remember(source) { mutableStateOf(!Prefs.writable) }
-    // Exact figures of the mounted volumes, shown inside their tiles.
-    val live by produceState(emptyMap<Long, Usage>(), mounts) {
-        value = mounts.mapNotNull { m -> space(m.mp)?.let { (used, free) -> m.offset to Usage(used, (used + free).coerceAtLeast(1)) } }.toMap()
-    }
-    // A mount that matches no table entry (a whole ISO, say) still needs a tile of its own.
-    val extra = mounts.filter { m -> parts != null && parts.none { it.offset == m.offset } }
-        .map { Part(if (it.offset == 0L) whole else it.mp.substringAfterLast('/'), it.offset, 0L, it.fs) }
-    val all = (parts.orEmpty() + extra).map { p ->
-        val m = mounts.firstOrNull { it.offset == p.offset }
-        if (m != null && p.fs == "unknown") p.copy(fs = m.fs) else p
-    }
-    CompactText {
-        Surface(color = cs.surfaceContainerLow, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconTile(Ic.Disc, cs.primary, 64.dp)
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val size = all.sumOf { it.size }
-                            if (size > 0) Pill(human(size))
-                            Pill(disp(source))
-                            Pill(if (mounts.isNotEmpty()) "● Mounted" else "Not mounted")
-                        }
+    Surface(color = cs.surfaceContainerHigh, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            if (parts == null) return@Column Text("Reading partition table…")
+            // A mount that matches no table entry (a whole ISO, say) still needs a tile of its own.
+            val extra = mounts.filter { m -> parts.none { it.offset == m.offset } }
+                .map { Part(if (it.offset == 0L) whole else it.mp.substringAfterLast('/'), it.offset, 0L, it.fs) }
+            val all = (parts + extra).map { p ->
+                val m = mounts.firstOrNull { it.offset == p.offset }
+                if (m != null && p.fs == "unknown") p.copy(fs = m.fs) else p
+            }
+            // Until a tile is tapped, the mounted volume is the one shown.
+            val sel = all.indexOfFirst { it.offset == picked }.takeIf { it >= 0 }
+                ?: all.indexOfFirst { p -> mounts.any { it.offset == p.offset } }.coerceAtLeast(0)
+            // Mounted volumes give exact figures; the tiles read the rest from the disk itself.
+            val live by produceState(emptyMap<Long, Usage>(), mounts) {
+                value = mounts.mapNotNull { m -> space(m.mp)?.let { (used, free) -> m.offset to Usage(used, (used + free).coerceAtLeast(1)) } }.toMap()
+            }
+            VolumeBar(all, sel, source, live) { picked = all[it].offset }
+            val p = all.getOrNull(sel) ?: return@Column
+            val mounted = mounts.filter { it.offset == p.offset }
+            DetailRow("Name", p.label)
+            if (p.size > 0) DetailRow("Size", human(p.size))
+            DetailRow("File system", if (p.fs == "unknown") "Not recognised" else p.fs.uppercase())
+            DetailRow("Starts at", human(p.offset))
+            if (p.fs == "hfsplus") JournalButton(source, p)
+            if (mounted.isEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) { Text("Read-only", Modifier.weight(1f)); Switch(ro, { ro = it }) }
+                FilledTonalButton({
+                    onJob {
+                        prepare()
+                        val fs = p.fs.takeIf { it != "unknown" } ?: "auto"
+                        // No length for the whole of it: that runs to the end, and lets the main volume be found.
+                        mountImage(source, p.offset, tag(sel, p), ro, fs, true, if (p.label == whole) 0L else p.size).second
                     }
+                }) { Text("Mount") }
+            } else mounted.forEach { m ->
+                Text("Mounted at ${disp(m.mp)} (${m.fs.uppercase()})", style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    TextButton({ onUnmount(m) }) { Text("Unmount") }
+                    FilledTonalButton({ onOpen(m.mp) }) { Text("Open files") }
                 }
-                if (parts == null) return@Column Text("Reading partition table…")
-                Text("Volumes", style = MaterialTheme.typography.titleSmall)
-                // Until a tile is tapped, the mounted volume is the one shown.
-                val sel = all.indexOfFirst { it.offset == picked }.takeIf { it >= 0 }
-                    ?: all.indexOfFirst { p -> mounts.any { it.offset == p.offset } }.coerceAtLeast(0)
-                VolumeBar(all, sel, source, live) { picked = all[it].offset }
-                val p = all.getOrNull(sel) ?: return@Column
-                val mounted = mounts.filter { it.offset == p.offset }
-                val kind = if (p.fs == "unknown") "No file system" else p.fs.removeSuffix("3").uppercase()
-                val size = if (p.size > 0) p.size else live[p.offset]?.total ?: 0L
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconTile(Ic.Disc, cs.primary, 44.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text(p.label, style = MaterialTheme.typography.titleMedium)
-                        Text("$kind · ${human(size)}", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
-                    }
-                }
-                if (mounted.isEmpty()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton({
-                            onJob {
-                                prepare()
-                                val fs = p.fs.takeIf { it != "unknown" } ?: "auto"
-                                // No length for the whole of it: that runs to the end, and lets the main volume be found.
-                                mountImage(source, p.offset, tag(sel, p), ro, fs, true, if (p.label == whole) 0L else p.size).second
-                            }
-                        }) { Text("▶ Mount") }
-                        Spacer(Modifier.weight(1f))
-                        Text("Read-only")
-                        Switch(ro, { ro = it })
-                    }
-                } else mounted.forEach { m ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton({ onOpen(m.mp) }) { Text("Open files") }
-                        OutlinedButton({ onUnmount(m) }) { Text("Unmount") }
-                    }
-                }
-                Column {
-                    DetailRow("Size", human(size))
-                    DetailRow("File system", if (p.fs == "unknown") "Not recognised" else kind)
-                    DetailRow("Type", p.label.substringAfterLast(" · "))
-                    DetailRow("Starts at", human(p.offset))
-                    mounted.forEach { DetailRow("Mounted at", disp(it.mp)) }
-                }
-                if (p.fs == "hfsplus") JournalButton(source, p)
             }
         }
     }

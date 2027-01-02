@@ -10,6 +10,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,8 +56,9 @@ fun SideBar(entries: List<Triple<ImageVector, String, String>>, selected: Int, o
 
 /**
  * Partitions drawn side by side, each as wide as its share of the total (with a minimum so small ones stay
- * tappable). With a [source], each tile is filled as far as its volume is full and says what is used and free.
- * [live] holds the exact figures of mounted volumes, by offset.
+ * tappable). A tile is also its own capacity bar: it is shaded from the left as far as the volume is full, and
+ * says what is used and free. [live] holds the exact figures of mounted volumes, by offset; the others are read
+ * from [source].
  */
 @Composable
 fun VolumeBar(parts: List<Part>, selected: Int, source: String? = null, live: Map<Long, Usage> = emptyMap(), onSelect: (Int) -> Unit) {
@@ -67,10 +69,12 @@ fun VolumeBar(parts: List<Part>, selected: Int, source: String? = null, live: Ma
             volumeUsage(source, p.offset)?.let { found = found + (p.offset to it); value = found }
         }
     }
+    val filled = parts.any { it.offset in live || it.offset in read }
+    val textScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val min = 104.dp
+        val min = if (filled) 92.dp else 64.dp
         val gap = 6.dp
-        val spare = (maxWidth - parts.size * min - (parts.size - 1) * gap).coerceAtLeast(0.dp)
+        val spare = (maxWidth - min * parts.size - gap * (parts.size - 1)).coerceAtLeast(0.dp)
         val total = parts.sumOf { it.size }.coerceAtLeast(1L)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(gap)) {
             parts.forEachIndexed { i, p ->
@@ -78,26 +82,24 @@ fun VolumeBar(parts: List<Part>, selected: Int, source: String? = null, live: Ma
                 val use = live[p.offset] ?: read[p.offset]
                 Surface(
                     onClick = { onSelect(i) }, shape = RoundedCornerShape(12.dp),
-                    color = if (p.fs == "unknown") cs.surfaceContainer else cs.surfaceContainerHighest,
-                    border = if (on) BorderStroke(2.dp, cs.primary) else null,
-                    modifier = Modifier.width(min + spare * (p.size.toFloat() / total)).height(92.dp)
+                    color = if (on) cs.primaryContainer else if (p.fs == "unknown") cs.surfaceContainer else cs.tertiaryContainer,
+                    border = if (on) BorderStroke(2.dp, cs.onPrimaryContainer) else null,
+                    modifier = Modifier.width(min + spare * (p.size.toFloat() / total)).height((if (filled) 116.dp else 84.dp) * textScale)
                 ) {
-                    Box {
-                        // The filled part of the tile is the space in use.
-                        if (use != null) Box(
-                            Modifier.fillMaxHeight().fillMaxWidth(use.used.toFloat() / use.total)
-                                .background(cs.primary.copy(alpha = 0.32f))
+                    Box(Modifier.fillMaxSize()) {
+                        // The shaded part is the space in use. It takes the tile's own text colour, faintly.
+                        if (use != null && use.total > 0) Box(
+                            Modifier.fillMaxHeight().fillMaxWidth((use.used.toFloat() / use.total).coerceIn(0f, 1f))
+                                .background(LocalContentColor.current.copy(alpha = 0.18f))
                         )
-                        CompactText {
-                            Column(Modifier.fillMaxHeight().padding(8.dp), verticalArrangement = Arrangement.Center) {
-                                Text(p.label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val kind = if (p.fs == "unknown") "No file system" else p.fs.uppercase()
-                                val size = if (p.size > 0) p.size else use?.total ?: 0L
-                                Text("$kind · ${human(size)}", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (use != null) {
-                                    Text("${human(use.used)} used", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                                    Text("${human(use.free)} free", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                                }
+                        Column(Modifier.fillMaxHeight().padding(8.dp), verticalArrangement = Arrangement.Center) {
+                            Text(p.label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val size = if (p.size > 0) p.size else use?.total ?: 0L
+                            Text(human(size), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            Text(if (p.fs == "unknown") "No file system" else p.fs.uppercase(), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            if (use != null) {
+                                Text("${human(use.used)} used", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${human(use.free)} free", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -110,9 +112,9 @@ fun VolumeBar(parts: List<Part>, selected: Int, source: String? = null, live: Ma
 @Composable
 fun DetailRow(label: String, value: String) {
     Column {
-        Row(Modifier.padding(vertical = 6.dp)) {
-            Text(label, Modifier.width(100.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Row(Modifier.padding(vertical = 10.dp)) {
+            Text(label, Modifier.width(110.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, Modifier.weight(1f))
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
