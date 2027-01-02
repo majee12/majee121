@@ -197,6 +197,32 @@ fun mainVolume(parts: List<Part>): Part? {
     return known.filter { it.fs == "hfsplus" || it.fs == "apfs" }.maxByOrNull { it.size } ?: known.maxByOrNull { it.size }
 }
 
+/**
+ * Linux, and so the HFS+ writing driver, wants a spare copy of the volume header 1 KB before the end of the
+ * device it mounts; the read-only driver doesn't look. Returns the byte length to give the loop device: the
+ * volume's own size, writing the spare copy there if it is missing. [window] is the partition's length (0 = to the end).
+ */
+private suspend fun hfsForWriting(real: String, offset: Long, window: Long): Long {
+    fun isHeader(b: ByteArray) = b.size >= 512 && b[0] == 'H'.code.toByte() && (b[1] == '+'.code.toByte() || b[1] == 'X'.code.toByte())
+    val head = readBytes(real, offset + 1024, 512)
+    if (!isHeader(head)) return window
+    val fields = java.nio.ByteBuffer.wrap(head)
+    val size = (fields.getInt(44).toLong() and 0xFFFFFFFFL) * fields.getInt(40)
+    val room = if (window > 0) window else {
+        val (_, out) = Root.run("blockdev --getsize64 ${q(real)} 2>/dev/null || stat -L -c %s ${q(real)}")
+        (out.trim().toLongOrNull() ?: 0L) - offset
+    }
+    // A volume that doesn't fit its partition is damaged: leave it alone.
+    if (size < 4096 || size % 512 != 0L || size > room) return window
+    if (!isHeader(readBytes(real, offset + size - 1024, 512)) && listMounts().none { it.file == real }) {
+        Root.run(
+            "dd if=${q(real)} of=${q(real)} bs=512 skip=${(offset + 1024) / 512} seek=${(offset + size - 1024) / 512} " +
+                "count=1 conv=notrunc 2>/dev/null; sync"
+        )
+    }
+    return size
+}
+
 private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Boolean, fs: String, visible: Boolean, length: Long): Pair<Boolean, String> {
     Locks.blocked(Locks.file(file))?.let { return false to it }
     val base = file.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_") + tag
@@ -222,6 +248,9 @@ private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Bool
         else -> emptyList()
     }
     val drivers = writer + Drivers.forTypes(names)
+    // The loop device must end where the partition ends, not where the image does.
+    val window = if (length > 0 || offset == 0L) length else parsePartitions(file).firstOrNull { it.offset == offset }?.size ?: 0L
+    val span = if (writer.any { it.fs == "hfsplus-rw" }) hfsForWriting(real, offset, window) else window
     val attempts = drivers.joinToString("\n") { d ->
         val bin = "${Drivers.nativeDir}/${d.libName}"
         val lkl = d.libName == "liblklfuse.so"
@@ -247,7 +276,7 @@ private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Bool
           exit 0
         fi
         ${if (lkl) "kill @W 2>/dev/null; sleep 1; umount -l ${q(mp)} 2>/dev/null" else ""}
-        WHY=@(tail -n 3 /data/local/tmp/imgmounter.err 2>/dev/null | tr '\n' ' ')
+        WHY=@(grep -v 'reboot:' /data/local/tmp/imgmounter.err 2>/dev/null | tail -n 5 | tr '\n' ' ')
         LAST="@LAST; the bundled ${d.title} driver could not mount it (@{WHY:-it gave no message})"
         """.trimIndent().replace("@", "$")
     }
@@ -258,7 +287,7 @@ private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Bool
             SRC=@DEV
           elif [ -x ${q(imgview)} ]; then
             mkdir -p ${q(view)}
-            ${q(imgview)} ${if (ro) "ro" else "rw"} ${q(real)} $offset $length ${q(view)} >/dev/null 2>&1
+            ${q(imgview)} ${if (ro) "ro" else "rw"} ${q(real)} $offset $span ${q(view)} >/dev/null 2>&1
             sleep 1
             [ -e ${q("$view/disk")} ] && SRC=${q("$view/disk")}
           fi
@@ -308,7 +337,7 @@ private suspend fun mountRange(file: String, offset: Long, tag: String, ro: Bool
         echo "Mount failed. @LAST"
         exit 1
     """.trimIndent().replace("@", "$")
-        .replace("{{RO}}", if (ro) "-r" else "").replace("{{OFF}}", if (offset > 0) "-o $offset" else "")
+        .replace("{{RO}}", if (ro) "-r" else "").replace("{{OFF}}", if (offset > 0 || span > 0) "-o $offset" + (if (span > 0) " -S $span" else "") else "")
         .replace("{{OPT}}", if (ro) "ro" else "rw").replace("{{F}}", q(real))
         .replace("{{SPACED}}", q(" $mp ")).replace("{{MP}}", q(mp)).replace("{{ROOT}}", q(root)).replace("{{TYPES}}", types).replace("{{SHOW}}", disp(mp)).replace("{{BINDS}}", binds)
         .replace("{{USERSPACE}}", userspace).replace("{{UMASK}}", if (visible) ",umask=0000" else "")
