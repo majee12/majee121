@@ -73,7 +73,9 @@ fun VolumeBar(parts: List<Part>, selected: Int, source: String? = null, live: Ma
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val min = 164.dp * textScale
         val gap = 6.dp
-        val spare = (maxWidth - min * parts.size - gap * (parts.size - 1)).coerceAtLeast(0.dp)
+        // Read here: inside the Row below, the box's own width can no longer be reached.
+        val full = maxWidth
+        val spare = (full - min * parts.size - gap * (parts.size - 1)).coerceAtLeast(0.dp)
         // A whole image or drive may come without a size, so the volume's own figure stands in for it.
         val sizes = parts.map { p -> if (p.size > 0) p.size else (live[p.offset] ?: read[p.offset])?.total ?: 0L }
         val total = sizes.sum()
@@ -90,7 +92,7 @@ fun VolumeBar(parts: List<Part>, selected: Int, source: String? = null, live: Ma
                     color = if (on) cs.primaryContainer else if (p.fs == "unknown") cs.surfaceContainer else cs.tertiaryContainer,
                     border = if (on) BorderStroke(2.dp, cs.onPrimaryContainer) else null,
                     // A single volume takes the whole row.
-                    modifier = Modifier.width(if (parts.size == 1) maxWidth else min + spare * share).height(68.dp * textScale)
+                    modifier = Modifier.width(if (parts.size == 1) full else min + spare * share).height(68.dp * textScale)
                 ) {
                     Box(Modifier.fillMaxSize()) {
                         // The shaded part is the space in use. It takes the tile's own text colour, faintly.
