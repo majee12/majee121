@@ -32,15 +32,47 @@ val OCLP_MODELS: List<String> = (
     "iMac16,1 iMac16,2 iMac17,1 iMac18,1 iMac18,2 iMac18,3"
     ).split(" ")
 
-/** Downloads the EFI that OpenCore Legacy Patcher built for [model] in this repository's releases. */
-suspend fun downloadOclpEfi(cacheDir: File, model: String): File = withContext(Dispatchers.IO) {
+/** One EFI setting; [values] are pairs of what is sent to the build and what is shown. "" keeps OCLP's own choice. */
+class OclpSetting(val key: String, val label: String, val values: List<Pair<String, String>>)
+
+private val DEFAULT = "" to "OCLP default"
+private val ON_OFF = listOf(DEFAULT, "on" to "On", "off" to "Off")
+
+val OCLP_SETTINGS = listOf(
+    OclpSetting("spoof", "Model to spoof", listOf(DEFAULT) + ("MacBookAir8,1 MacBookAir9,1 MacBookPro15,1 MacBookPro15,2 " +
+        "MacBookPro16,1 Macmini8,1 iMac18,3 iMac19,1 iMac20,1 iMacPro1,1 MacPro7,1").split(" ").map { it to it }),
+    OclpSetting("level", "Spoof level", listOf(DEFAULT, "None" to "None", "Minimal" to "Minimal (board ID)",
+        "Moderate" to "Moderate (model)", "Advanced" to "Advanced (model and serial)")),
+    OclpSetting("sip", "System Integrity Protection", listOf(DEFAULT, "enabled" to "Enabled", "lowered" to "Lowered")),
+    OclpSetting("secureboot", "SecureBootModel", ON_OFF),
+    OclpSetting("amfi", "AMFI", listOf(DEFAULT, "disabled" to "Disabled")),
+    OclpSetting("verbose", "Verbose boot", ON_OFF),
+    OclpSetting("kextdebug", "Kext debug logging", ON_OFF),
+    OclpSetting("picker", "Boot picker", listOf(DEFAULT, "on" to "Shown", "off" to "Hidden")),
+    OclpSetting("timeout", "Picker timeout", listOf(DEFAULT, "0" to "Wait for me", "5" to "5 seconds", "10" to "10 seconds", "30" to "30 seconds"))
+)
+
+/** What the build is asked for: the model, then the changed settings in a fixed order. */
+fun oclpRequest(model: String, chosen: Map<String, String>): String =
+    (listOf(model) + chosen.filterValues { it.isNotEmpty() }.map { "${it.key}=${it.value}" }.sorted()).joinToString(" ")
+
+/** The name of the release asset for [request]; scripts/oclp-build-efis.py works out the same one. */
+fun oclpAsset(request: String): String {
+    val model = request.substringBefore(' ').replace(',', '_')
+    if (' ' !in request) return "$model.zip"
+    val hash = MessageDigest.getInstance("SHA-1").digest(request.toByteArray())
+    return model + "-" + hash.take(4).joinToString("") { "%02x".format(it) } + ".zip"
+}
+
+/** Downloads the EFI that OpenCore Legacy Patcher built for [request] in this repository's releases. */
+suspend fun downloadOclpEfi(cacheDir: File, request: String): File = withContext(Dispatchers.IO) {
     if (BuildConfig.REPO.isEmpty()) throw IOException("Build the app with GitHub Actions to use this")
     val out = File(cacheDir, "oclp-efi").apply { deleteRecursively(); mkdirs() }
-    val url = "https://github.com/${BuildConfig.REPO}/releases/download/oclp-efi/${model.replace(',', '_')}.zip"
-    val zip = File(cacheDir, "dl/oclp-${model.replace(',', '_')}.zip")
+    val url = "https://github.com/${BuildConfig.REPO}/releases/download/oclp-efi/${oclpAsset(request)}"
+    val zip = File(cacheDir, "dl/oclp-${oclpAsset(request)}")
     zip.delete() // the release asset is replaced under the same name, so never continue an old one
     File(zip.path + ".aria2").delete()
-    Downloads.fetch(url, zip, "OCLP EFI for $model")
+    Downloads.fetch(url, zip, "OCLP EFI for ${request.substringBefore(' ')}")
     ZipInputStream(zip.inputStream().buffered()).use { z ->
         while (true) {
             val e = z.nextEntry ?: break
