@@ -407,6 +407,17 @@ private suspend fun writeInstaller(
         val allLines = manifest.readLines()
         step("Measuring the installer files")
         measureSources(allLines, work)
+        // A disk image keeps its footer in the last 512 bytes. A cut-off copy lacks it, and the installer then
+        // only says it is "damaged", so it is looked for here, before anything is erased.
+        for (line in allLines) {
+            val part = line.split('\t')
+            if (part.size < 3 || part[0] != "F") continue
+            val name = part[1].substringAfterLast('/')
+            if (name != "SharedSupport.dmg" && name != "BaseSystem.dmg") continue
+            val (_, footer) = Root.run(ns("tail -c 512 ${q(part[2])} | head -c 4"))
+            if (footer.trim() != "koly")
+                return@withContext "Failed: $name is incomplete, it has no disk image footer. Download the installer again. Nothing was erased"
+        }
         val content = if (media) allLines.filter { it.startsWith("F\t") }.sumOf { sourceSize(it.split('\t')[2]) ?: 0L }
             else appBytes + shared.sumOf { it.second.length() } + hfs.size
         val label = if (media) app!!.removeSuffix(".app") else "Install macOS"
